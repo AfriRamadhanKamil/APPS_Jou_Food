@@ -1,13 +1,13 @@
 # JouFood Admin
 
-Jalankan backend dan Admin Web:
+Jalankan backend dan Admin Web React:
 
 ```powershell
 cd backend
 npm.cmd run dev
 
-cd apps/admin_web
-flutter run -d chrome --dart-define=API_BASE_URL=http://localhost:3000/api/v1
+npm.cmd install
+npm.cmd run dev
 ```
 
 Akun admin:
