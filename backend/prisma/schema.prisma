@@ -1,0 +1,611 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum StatusAkun {
+  AKTIF
+  COOLDOWN
+  DIBLOKIR
+  DITANGGUHKAN
+}
+
+enum StatusToko {
+  MENUNGGU_VERIFIKASI
+  AKTIF
+  DITOLAK
+  DITANGGUHKAN
+}
+
+enum OngkirMode {
+  GRATIS_ONGKIR
+  RENTANG_JARAK
+  KELIPATAN_5KM
+}
+
+enum AdminRole {
+  SUPER_ADMIN
+  ADMIN
+}
+
+enum QrisMode {
+  DINAMIS_KONVERSI
+  STATIS_MANUAL
+}
+
+enum OtpTujuan {
+  REGISTER_USER
+  REGISTER_MERCHANT
+  CHANGE_PHONE_USER
+  CHANGE_PHONE_MERCHANT
+  RESET_PASSWORD_USER
+  RESET_PASSWORD_MERCHANT
+}
+
+enum ActorType {
+  USER
+  MERCHANT
+  ADMIN
+}
+
+enum OwnerTipe {
+  USER
+  MERCHANT
+}
+
+enum Platform {
+  ANDROID
+  WEB
+}
+
+enum TipeLayanan {
+  DELIVERY
+  PICKUP
+}
+
+enum MetodeBayar {
+  COD
+  QRIS
+}
+
+enum OrderStatus {
+  DRAFT_TIMER_30S
+  MENUNGGU_BAYAR_QRIS
+  MENUNGGU_KONFIRMASI
+  DIPROSES
+  DIANTAR
+  SIAP_DIAMBIL
+  SELESAI
+  DITOLAK
+  DIBATALKAN
+  GAGAL_DIAMBIL
+}
+
+enum DibatalkanOleh {
+  PELANGGAN
+  TOKO
+  SISTEM
+}
+
+enum RefundStatus {
+  TIDAK_PERLU
+  MENUNGGU_REFUND
+  SUDAH_DIREFUND
+  TIDAK_ADA_DANA
+}
+
+enum ActorLog {
+  PELANGGAN
+  TOKO
+  ADMIN
+  SISTEM
+}
+
+enum FraudAlasan {
+  GAGAL_AMBIL
+  TIDAK_ADA_DI_LOKASI
+  KLAIM_BAYAR_PALSU
+  ORDER_FIKTIF
+}
+
+enum StatusValidasi {
+  MENUNGGU
+  VALID
+  DITOLAK
+}
+
+enum StatusAppeal {
+  MENUNGGU
+  DITERIMA
+  DITOLAK
+}
+
+enum KategoriKeluhan {
+  REFUND_BELUM_DITERIMA
+  BAYAR_TIDAK_DIAKUI
+  PESANAN_TIDAK_SESUAI
+  LAINNYA
+}
+
+enum StatusKeluhan {
+  BARU
+  DIPROSES
+  SELESAI
+}
+
+enum TipeSetting {
+  INTEGER
+  STRING
+  BOOLEAN
+}
+
+model User {
+  id                  BigInt            @id @default(autoincrement()) @db.UnsignedBigInt
+  nama                String            @db.VarChar(100)
+  email               String            @unique @db.VarChar(120)
+  noWa                String            @unique @map("no_wa") @db.VarChar(20)
+  passwordHash        String            @map("password_hash") @db.VarChar(255)
+  isVerified          Boolean           @default(false) @map("is_verified")
+  statusAkun          StatusAkun        @default(AKTIF) @map("status_akun")
+  jumlahOrderSelesai  Int               @default(0) @map("jumlah_order_selesai") @db.UnsignedInt
+  jumlahLaporanValid  Int               @default(0) @map("jumlah_laporan_valid") @db.UnsignedInt
+  dailyCancelCount    Int               @default(0) @map("daily_cancel_count") @db.UnsignedTinyInt
+  lastCancelDate      DateTime?         @map("last_cancel_date") @db.Date
+  cooldownUntil       DateTime?         @map("cooldown_until")
+  failedLoginAttempts Int               @default(0) @map("failed_login_attempts") @db.UnsignedTinyInt
+  lockedUntil         DateTime?         @map("locked_until")
+  tncAcceptedAt       DateTime          @map("tnc_accepted_at")
+  privacyAcceptedAt   DateTime          @map("privacy_accepted_at")
+  createdAt           DateTime          @default(now()) @map("created_at")
+  updatedAt           DateTime          @updatedAt @map("updated_at")
+  deletedAt           DateTime?         @map("deleted_at")
+  refreshTokens       RefreshToken[]
+  deviceTokens        DeviceToken[]
+  orders              Order[]
+  fraudReports        FraudReport[]
+  appeals             Appeal[]
+  complaints          OrderComplaint[]
+  blacklistNumbers    BlacklistNumber[]
+  statusLogs          OrderStatusLog[]
+
+  @@index([statusAkun, deletedAt], map: "idx_users_status_deleted")
+  @@index([cooldownUntil], map: "idx_users_cooldown")
+  @@map("users")
+}
+
+model Merchant {
+  id                  BigInt                 @id @default(autoincrement()) @db.UnsignedBigInt
+  namaToko            String                 @map("nama_toko") @db.VarChar(120)
+  alamat              String                 @db.Text
+  lat                 Decimal                @db.Decimal(10, 7)
+  lng                 Decimal                @db.Decimal(11, 7)
+  noWa                String                 @unique @map("no_wa") @db.VarChar(20)
+  email               String                 @unique @db.VarChar(120)
+  passwordHash        String                 @map("password_hash") @db.VarChar(255)
+  isVerified          Boolean                @default(false) @map("is_verified")
+  statusToko          StatusToko             @default(MENUNGGU_VERIFIKASI) @map("status_toko")
+  alasanStatusToko    String?                @map("alasan_status_toko") @db.VarChar(255)
+  isOpenManual        Boolean                @default(false) @map("is_open_manual")
+  autoScheduleEnabled Boolean                @default(false) @map("auto_schedule_enabled")
+  jamBuka             String?                @map("jam_buka") @db.Char(5)
+  jamTutup            String?                @map("jam_tutup") @db.Char(5)
+  maxRadiusKm         Int                    @default(10) @map("max_radius_km") @db.UnsignedTinyInt
+  ongkirMode          OngkirMode             @default(GRATIS_ONGKIR) @map("ongkir_mode")
+  tarifKelipatan      BigInt                 @default(0) @map("tarif_kelipatan") @db.UnsignedBigInt
+  qrisImageUrl        String?                @map("qris_image_url") @db.VarChar(255)
+  qrisRawString       String?                @map("qris_raw_string") @db.Text
+  qrisIsValid         Boolean                @default(false) @map("qris_is_valid")
+  qrisMode            QrisMode               @default(DINAMIS_KONVERSI) @map("qris_mode")
+  unrespondedCount    Int                    @default(0) @map("unresponded_count") @db.UnsignedInt
+  failedLoginAttempts Int                    @default(0) @map("failed_login_attempts") @db.UnsignedTinyInt
+  lockedUntil         DateTime?              @map("locked_until")
+  tncAcceptedAt       DateTime               @map("tnc_accepted_at")
+  privacyAcceptedAt   DateTime               @map("privacy_accepted_at")
+  createdAt           DateTime               @default(now()) @map("created_at")
+  updatedAt           DateTime               @updatedAt @map("updated_at")
+  deletedAt           DateTime?              @map("deleted_at")
+  shippingRates       MerchantShippingRate[]
+  menus               Menu[]
+  orders              Order[]
+  fraudReports        FraudReport[]
+  refreshTokens       RefreshToken[]
+  deviceTokens        DeviceToken[]
+  statusLogs          OrderStatusLog[]
+
+  @@index([statusToko, deletedAt], map: "idx_merchants_status_deleted")
+  @@index([lat, lng], map: "idx_merchants_lat_lng")
+  @@index([namaToko], map: "idx_merchants_nama")
+  @@map("merchants")
+}
+
+model MerchantShippingRate {
+  id          BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  merchantId  BigInt    @map("merchant_id") @db.UnsignedBigInt
+  merchant    Merchant  @relation(fields: [merchantId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  minKm       Decimal   @map("min_km") @db.Decimal(5, 1)
+  maxKm       Decimal   @map("max_km") @db.Decimal(5, 1)
+  tarifOngkir BigInt    @map("tarif_ongkir") @db.UnsignedBigInt
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  deletedAt   DateTime? @map("deleted_at")
+
+  @@index([merchantId, minKm, maxKm], map: "idx_shipping_rates_merchant")
+  @@map("merchant_shipping_rates")
+}
+
+model Admin {
+  id                  BigInt            @id @default(autoincrement()) @db.UnsignedBigInt
+  nama                String            @db.VarChar(100)
+  email               String            @unique @db.VarChar(120)
+  passwordHash        String            @map("password_hash") @db.VarChar(255)
+  role                AdminRole         @default(ADMIN)
+  isActive            Boolean           @default(true) @map("is_active")
+  failedLoginAttempts Int               @default(0) @map("failed_login_attempts") @db.UnsignedTinyInt
+  lockedUntil         DateTime?         @map("locked_until")
+  createdAt           DateTime          @default(now()) @map("created_at")
+  updatedAt           DateTime          @updatedAt @map("updated_at")
+  deletedAt           DateTime?         @map("deleted_at")
+  refreshTokens       RefreshToken[]
+  auditLogs           AuditLog[]
+  settings            SystemSetting[]
+  fraudReports        FraudReport[]
+  appeals             Appeal[]
+  complaints          OrderComplaint[]
+  blacklistNumbers    BlacklistNumber[]
+  statusLogs          OrderStatusLog[]
+
+  @@index([role, isActive, deletedAt], map: "idx_admins_role_active")
+  @@map("admins")
+}
+
+model OtpCode {
+  id            BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  noWa          String    @map("no_wa") @db.VarChar(20)
+  tujuan        OtpTujuan
+  kodeHash      String    @map("kode_hash") @db.VarChar(255)
+  expiresAt     DateTime  @map("expires_at")
+  attempts      Int       @default(0) @db.UnsignedTinyInt
+  usedAt        DateTime? @map("used_at")
+  invalidatedAt DateTime? @map("invalidated_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  @@index([noWa, tujuan, createdAt], map: "idx_otp_wa_tujuan_created")
+  @@index([expiresAt], map: "idx_otp_expires")
+  @@map("otp_codes")
+}
+
+model RefreshToken {
+  id         BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  actorType  ActorType @map("actor_type")
+  userId     BigInt?   @map("user_id") @db.UnsignedBigInt
+  user       User?     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  merchantId BigInt?   @map("merchant_id") @db.UnsignedBigInt
+  merchant   Merchant? @relation(fields: [merchantId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  adminId    BigInt?   @map("admin_id") @db.UnsignedBigInt
+  admin      Admin?    @relation(fields: [adminId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  tokenHash  String    @unique @map("token_hash") @db.VarChar(255)
+  expiresAt  DateTime  @map("expires_at")
+  revokedAt  DateTime? @map("revoked_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  @@index([userId], map: "idx_rt_user")
+  @@index([merchantId], map: "idx_rt_merchant")
+  @@index([adminId], map: "idx_rt_admin")
+  @@index([expiresAt], map: "idx_rt_expires")
+  @@map("refresh_tokens")
+}
+
+model DeviceToken {
+  id         BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  ownerTipe  OwnerTipe @map("owner_tipe")
+  userId     BigInt?   @map("user_id") @db.UnsignedBigInt
+  user       User?     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  merchantId BigInt?   @map("merchant_id") @db.UnsignedBigInt
+  merchant   Merchant? @relation(fields: [merchantId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  fcmToken   String    @unique @map("fcm_token") @db.VarChar(255)
+  platform   Platform  @default(ANDROID)
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  @@index([userId], map: "idx_device_user")
+  @@index([merchantId], map: "idx_device_merchant")
+  @@map("device_tokens")
+}
+
+model Category {
+  id        BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  nama      String    @db.VarChar(60)
+  slug      String    @unique @db.VarChar(80)
+  urutan    Int       @default(0) @db.UnsignedInt
+  isActive  Boolean   @default(true) @map("is_active")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+  menus     Menu[]
+
+  @@index([isActive, urutan], map: "idx_categories_active_urutan")
+  @@map("categories")
+}
+
+model Menu {
+  id              BigInt        @id @default(autoincrement()) @db.UnsignedBigInt
+  merchantId      BigInt        @map("merchant_id") @db.UnsignedBigInt
+  merchant        Merchant      @relation(fields: [merchantId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  categoryId      BigInt        @map("category_id") @db.UnsignedBigInt
+  category        Category      @relation(fields: [categoryId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  nama            String        @db.VarChar(120)
+  harga           BigInt        @db.UnsignedBigInt
+  deskripsi       String?       @db.Text
+  fotoUrl         String?       @map("foto_url") @db.VarChar(255)
+  stokHarian      Int           @default(0) @map("stok_harian") @db.UnsignedInt
+  stokAwal        Int           @default(0) @map("stok_awal") @db.UnsignedInt
+  isStokUnlimited Boolean       @default(true) @map("is_stok_unlimited")
+  isActive        Boolean       @default(true) @map("is_active")
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
+  deletedAt       DateTime?     @map("deleted_at")
+  toppings        MenuTopping[]
+  orderItems      OrderItem[]
+
+  @@index([merchantId, isActive, deletedAt], map: "idx_menus_merchant")
+  @@index([categoryId], map: "idx_menus_category")
+  @@index([nama], map: "idx_menus_nama")
+  @@map("menus")
+}
+
+model MenuTopping {
+  id                BigInt             @id @default(autoincrement()) @db.UnsignedBigInt
+  menuId            BigInt             @map("menu_id") @db.UnsignedBigInt
+  menu              Menu               @relation(fields: [menuId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  namaTopping       String             @map("nama_topping") @db.VarChar(80)
+  hargaTambahan     BigInt             @default(0) @map("harga_tambahan") @db.UnsignedBigInt
+  isActive          Boolean            @default(true) @map("is_active")
+  createdAt         DateTime           @default(now()) @map("created_at")
+  updatedAt         DateTime           @updatedAt @map("updated_at")
+  deletedAt         DateTime?          @map("deleted_at")
+  orderItemToppings OrderItemTopping[]
+
+  @@index([menuId, isActive, deletedAt], map: "idx_menu_toppings_menu")
+  @@map("menu_toppings")
+}
+
+model Order {
+  id                  BigInt           @id @default(autoincrement()) @db.UnsignedBigInt
+  fakturCode          String           @unique @map("faktur_code") @db.VarChar(20)
+  userId              BigInt           @map("user_id") @db.UnsignedBigInt
+  user                User             @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  merchantId          BigInt           @map("merchant_id") @db.UnsignedBigInt
+  merchant            Merchant         @relation(fields: [merchantId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  tipeLayanan         TipeLayanan      @map("tipe_layanan")
+  metodeBayar         MetodeBayar      @map("metode_bayar")
+  subtotal            BigInt           @db.UnsignedBigInt
+  ongkir              BigInt           @default(0) @db.UnsignedBigInt
+  kodeUnik            Int              @default(0) @map("kode_unik") @db.UnsignedSmallInt
+  totalBayar          BigInt           @map("total_bayar") @db.UnsignedBigInt
+  jarakKm             Decimal?         @map("jarak_km") @db.Decimal(5, 1)
+  alamatKirim         String?          @map("alamat_kirim") @db.Text
+  latKirim            Decimal?         @map("lat_kirim") @db.Decimal(10, 7)
+  lngKirim            Decimal?         @map("lng_kirim") @db.Decimal(11, 7)
+  patokanKirim        String?          @map("patokan_kirim") @db.VarChar(255)
+  catatan             String?          @db.VarChar(200)
+  status              OrderStatus
+  dibatalkanOleh      DibatalkanOleh?  @map("dibatalkan_oleh")
+  alasanStatus        String?          @map("alasan_status") @db.VarChar(255)
+  qrisDynamicString   String?          @map("qris_dynamic_string") @db.Text
+  buktiBayarUrl       String?          @map("bukti_bayar_url") @db.VarChar(255)
+  paidClaimedAt       DateTime?        @map("paid_claimed_at")
+  expiresAt           DateTime?        @map("expires_at")
+  remindedAt          DateTime?        @map("reminded_at")
+  estimasiMenit       Int?             @map("estimasi_menit") @db.UnsignedSmallInt
+  processedAt         DateTime?        @map("processed_at")
+  dispatchedOrReadyAt DateTime?        @map("dispatched_or_ready_at")
+  finalizedAt         DateTime?        @map("finalized_at")
+  refundStatus        RefundStatus     @default(TIDAK_PERLU) @map("refund_status")
+  refundDeadlineAt    DateTime?        @map("refund_deadline_at")
+  refundProofUrl      String?          @map("refund_proof_url") @db.VarChar(255)
+  refundedAt          DateTime?        @map("refunded_at")
+  refundDisputedAt    DateTime?        @map("refund_disputed_at")
+  idempotencyKey      String?          @map("idempotency_key") @db.VarChar(64)
+  createdAt           DateTime         @default(now()) @map("created_at")
+  updatedAt           DateTime         @updatedAt @map("updated_at")
+  deletedAt           DateTime?        @map("deleted_at")
+  items               OrderItem[]
+  statusLogs          OrderStatusLog[]
+  complaint           OrderComplaint[]
+  fraudReport         FraudReport?
+
+  @@unique([userId, idempotencyKey], map: "uq_orders_user_idempotency")
+  @@index([status, merchantId, createdAt], map: "idx_orders_status_merchant_created")
+  @@index([userId, createdAt], map: "idx_orders_user_created")
+  @@index([status, expiresAt], map: "idx_orders_status_expires")
+  @@index([refundStatus, refundDeadlineAt], map: "idx_orders_refund_status_deadline")
+  @@index([merchantId, metodeBayar, status, totalBayar], map: "idx_orders_merchant_qris_active")
+  @@map("orders")
+}
+
+model OrderItem {
+  id                BigInt             @id @default(autoincrement()) @db.UnsignedBigInt
+  orderId           BigInt             @map("order_id") @db.UnsignedBigInt
+  order             Order              @relation(fields: [orderId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  menuId            BigInt             @map("menu_id") @db.UnsignedBigInt
+  menu              Menu               @relation(fields: [menuId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  namaMenuSnapshot  String             @map("nama_menu_snapshot") @db.VarChar(120)
+  hargaSnapshot     BigInt             @map("harga_snapshot") @db.UnsignedBigInt
+  qty               Int                @db.UnsignedInt
+  catatanTopping    String?            @map("catatan_topping") @db.VarChar(255)
+  hargaToppingTotal BigInt             @default(0) @map("harga_topping_total") @db.UnsignedBigInt
+  subtotalItem      BigInt             @map("subtotal_item") @db.UnsignedBigInt
+  createdAt         DateTime           @default(now()) @map("created_at")
+  updatedAt         DateTime           @updatedAt @map("updated_at")
+  toppings          OrderItemTopping[]
+
+  @@index([orderId], map: "idx_order_items_order")
+  @@index([menuId], map: "idx_order_items_menu")
+  @@map("order_items")
+}
+
+model OrderItemTopping {
+  id                    BigInt       @id @default(autoincrement()) @db.UnsignedBigInt
+  orderItemId           BigInt       @map("order_item_id") @db.UnsignedBigInt
+  orderItem             OrderItem    @relation(fields: [orderItemId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  menuToppingId         BigInt?      @map("menu_topping_id") @db.UnsignedBigInt
+  menuTopping           MenuTopping? @relation(fields: [menuToppingId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  namaToppingSnapshot   String       @map("nama_topping_snapshot") @db.VarChar(80)
+  hargaTambahanSnapshot BigInt       @default(0) @map("harga_tambahan_snapshot") @db.UnsignedBigInt
+  createdAt             DateTime     @default(now()) @map("created_at")
+  updatedAt             DateTime     @updatedAt @map("updated_at")
+
+  @@index([orderItemId], map: "idx_order_item_toppings_item")
+  @@index([menuToppingId], map: "idx_order_item_toppings_topping")
+  @@map("order_item_toppings")
+}
+
+model OrderStatusLog {
+  id         BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  orderId    BigInt    @map("order_id") @db.UnsignedBigInt
+  order      Order     @relation(fields: [orderId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  statusLama String?   @map("status_lama") @db.VarChar(30)
+  statusBaru String    @map("status_baru") @db.VarChar(30)
+  aktorTipe  ActorLog  @map("aktor_tipe")
+  userId     BigInt?   @map("user_id") @db.UnsignedBigInt
+  user       User?     @relation(fields: [userId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  merchantId BigInt?   @map("merchant_id") @db.UnsignedBigInt
+  merchant   Merchant? @relation(fields: [merchantId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  adminId    BigInt?   @map("admin_id") @db.UnsignedBigInt
+  admin      Admin?    @relation(fields: [adminId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  catatan    String?   @db.VarChar(255)
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  @@index([orderId, createdAt], map: "idx_order_logs_order_created")
+  @@index([userId], map: "idx_order_logs_user")
+  @@index([merchantId], map: "idx_order_logs_merchant")
+  @@index([adminId], map: "idx_order_logs_admin")
+  @@map("order_status_logs")
+}
+
+model FraudReport {
+  id                 BigInt         @id @default(autoincrement()) @db.UnsignedBigInt
+  orderId            BigInt         @unique @map("order_id") @db.UnsignedBigInt
+  order              Order          @relation(fields: [orderId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  merchantId         BigInt         @map("merchant_id") @db.UnsignedBigInt
+  merchant           Merchant       @relation(fields: [merchantId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  userId             BigInt         @map("user_id") @db.UnsignedBigInt
+  user               User           @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  alasan             FraudAlasan
+  catatan            String         @db.Text
+  statusValidasi     StatusValidasi @default(MENUNGGU) @map("status_validasi")
+  validatedByAdminId BigInt?        @map("validated_by_admin_id") @db.UnsignedBigInt
+  validatedByAdmin   Admin?         @relation(fields: [validatedByAdminId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  validationNote     String?        @map("validation_note") @db.VarChar(255)
+  validatedAt        DateTime?      @map("validated_at")
+  createdAt          DateTime       @default(now()) @map("created_at")
+  updatedAt          DateTime       @updatedAt @map("updated_at")
+  deletedAt          DateTime?      @map("deleted_at")
+
+  @@index([statusValidasi, createdAt], map: "idx_fraud_status_created")
+  @@index([userId, statusValidasi], map: "idx_fraud_user_status")
+  @@index([merchantId, statusValidasi], map: "idx_fraud_merchant_status")
+  @@index([validatedByAdminId], map: "idx_fraud_admin")
+  @@map("fraud_reports")
+}
+
+model BlacklistNumber {
+  id               BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  noWa             String    @unique @map("no_wa") @db.VarChar(20)
+  userId           BigInt?   @map("user_id") @db.UnsignedBigInt
+  user             User?     @relation(fields: [userId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  alasan           String    @db.VarChar(255)
+  createdByAdminId BigInt?   @map("created_by_admin_id") @db.UnsignedBigInt
+  createdByAdmin   Admin?    @relation(fields: [createdByAdminId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+  deletedAt        DateTime? @map("deleted_at")
+
+  @@index([deletedAt], map: "idx_blacklist_deleted")
+  @@index([userId], map: "idx_blacklist_user")
+  @@index([createdByAdminId], map: "idx_blacklist_admin")
+  @@map("blacklist_numbers")
+}
+
+model Appeal {
+  id               BigInt       @id @default(autoincrement()) @db.UnsignedBigInt
+  userId           BigInt       @map("user_id") @db.UnsignedBigInt
+  user             User         @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  pesan            String       @db.Text
+  status           StatusAppeal @default(MENUNGGU)
+  dueAt            DateTime?    @map("due_at")
+  decidedByAdminId BigInt?      @map("decided_by_admin_id") @db.UnsignedBigInt
+  decidedByAdmin   Admin?       @relation(fields: [decidedByAdminId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  decisionNote     String?      @map("decision_note") @db.Text
+  decidedAt        DateTime?    @map("decided_at")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+  deletedAt        DateTime?    @map("deleted_at")
+
+  @@index([userId], map: "idx_appeals_user")
+  @@index([status, createdAt], map: "idx_appeals_status_created")
+  @@index([decidedByAdminId], map: "idx_appeals_admin")
+  @@map("appeals")
+}
+
+model OrderComplaint {
+  id               BigInt          @id @default(autoincrement()) @db.UnsignedBigInt
+  orderId          BigInt          @map("order_id") @db.UnsignedBigInt
+  order            Order           @relation(fields: [orderId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  userId           BigInt          @map("user_id") @db.UnsignedBigInt
+  user             User            @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  kategori         KategoriKeluhan
+  pesan            String          @db.Text
+  status           StatusKeluhan   @default(BARU)
+  handledByAdminId BigInt?         @map("handled_by_admin_id") @db.UnsignedBigInt
+  handledByAdmin   Admin?          @relation(fields: [handledByAdminId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  catatanAdmin     String?         @map("catatan_admin") @db.Text
+  createdAt        DateTime        @default(now()) @map("created_at")
+  updatedAt        DateTime        @updatedAt @map("updated_at")
+  deletedAt        DateTime?       @map("deleted_at")
+
+  @@index([orderId], map: "idx_complaints_order")
+  @@index([userId], map: "idx_complaints_user")
+  @@index([status, createdAt], map: "idx_complaints_status_created")
+  @@index([handledByAdminId], map: "idx_complaints_admin")
+  @@map("order_complaints")
+}
+
+model SystemSetting {
+  id               BigInt      @id @default(autoincrement()) @db.UnsignedBigInt
+  kunci            String      @unique @db.VarChar(80)
+  nilai            String      @db.VarChar(255)
+  tipeData         TipeSetting @default(INTEGER) @map("tipe_data")
+  deskripsi        String?     @db.VarChar(255)
+  updatedByAdminId BigInt?     @map("updated_by_admin_id") @db.UnsignedBigInt
+  updatedByAdmin   Admin?      @relation(fields: [updatedByAdminId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  createdAt        DateTime    @default(now()) @map("created_at")
+  updatedAt        DateTime    @updatedAt @map("updated_at")
+
+  @@index([updatedByAdminId], map: "idx_settings_admin")
+  @@map("system_settings")
+}
+
+model AuditLog {
+  id          BigInt   @id @default(autoincrement()) @db.UnsignedBigInt
+  adminId     BigInt   @map("admin_id") @db.UnsignedBigInt
+  admin       Admin    @relation(fields: [adminId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  aksi        String   @db.VarChar(80)
+  targetTipe  String   @map("target_tipe") @db.VarChar(60)
+  targetId    BigInt   @map("target_id") @db.UnsignedBigInt
+  dataSebelum Json?    @map("data_sebelum")
+  dataSesudah Json?    @map("data_sesudah")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@index([adminId, createdAt], map: "idx_audit_admin_created")
+  @@index([targetTipe, targetId], map: "idx_audit_target")
+  @@map("audit_logs")
+}
