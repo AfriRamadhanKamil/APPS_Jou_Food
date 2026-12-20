@@ -1,496 +1,483 @@
-# Panduan & Tahapan Implementasi Backend API (Node.js) — JouFood
+# Panduan & Tahapan Implementasi Frontend (UI & Client App) — JouFood
 
-> **Fokus Dokumen:** Dokumen ini **khusus membahas perancangan dan implementasi Backend REST API (Node.js + Express + TypeScript + Prisma + MySQL)** berdasarkan:
+> **Fokus Dokumen:** Dokumen ini **khusus membahas perancangan dan implementasi Frontend / Antarmuka Pengguna (UI, State Management, API Client, Form UX, & Aksesibilitas)** untuk seluruh klien JouFood berdasarkan:
 > 1. [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (v1.0 Draft · 20 Desember 2026)
 > 2. [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (v1.0 Draft · 20 Desember 2026)
-> 3. [docs/4.Aturan Backend.md](./docs/4.Aturan%20Backend.md)
+> 3. [docs/5.Aturan Frontend.md](./docs/5.Aturan%20Frontend.md)
 >
-> Disusun bertahap agar **junior programmer** maupun **model AI yang lebih kecil/murah** dapat membangun layanan backend yang terstruktur, cepat, non-blocking, aman, dan siap produksi.
+> Disusun bertahap agar **junior programmer** maupun **model AI yang lebih kecil/murah** dapat membangun antarmuka yang modular, responsif, tahan sinyal lemah, bertipe ketat (*type-safe*), dan bebas hardcoded styling.
 
 ---
 
-## 0. Konteks, Kondisi Kode Saat Ini, & Penyelarasan Aturan
+## 0. Konteks, Audit Kondisi Kode Saat Ini, & Penyelarasan Aturan
 
-### 0.1 Audit Kondisi Repositori Saat Ini (Baca Sebelum Mulai)
+### 0.1 Audit Kondisi Repositori Saat Ini (Wajib Dibaca Sebelum Ngoding)
 
-1. **Komponen yang Sudah Tersedia (Jangan Dibangun Ulang dari Nol):**
-   - **Database Schema & Repositories:** `backend/prisma/schema.prisma` (20 tabel JouFood v1.0) serta 7 file repository di `backend/src/repositories/` (`merchantQuery`, `orderCreate`, `orderQuery`, `orderTransition`, `moderation`, `reportQuery`, `schedulerQuery`) sudah ada.
-   - **Fondasi Auth & Middleware Dasar:** `backend/src/modules/auth/` (sudah ter-mount di `/api/v1/auth` dalam `backend/src/app.ts`), `backend/src/middlewares/auth.ts` (`authenticate`, `authorizeRoles`, `requireVerifiedAccount`, `requireActiveCustomer`, `requireActiveMerchant`), `validate.ts`, `rateLimiter.ts`, `correlationId.ts`, `errorHandler.ts`, `utils/response.ts`, `utils/errors.ts`, dan `config/` (`db.ts`, `env.ts`, `firebase.ts`, `settings.ts`) sudah tersedia.
-2. **Celah Teknis pada Fondasi Saat Ini yang Wajib Diperbaiki di Tahap Awal (`BE-01`–`BE-02`):**
-   - `backend/src/app.ts` mengekspos **seluruh** folder `uploads/` lewat `express.static(...)` secara publik, padahal `PRD` §7 & `BR-12.5` mewajibkan **file QRIS toko dan bukti bayar tidak boleh diakses publik**.
-   - `backend/src/middlewares/correlationId.ts` belum terhubung ke `pinoHttp({ genReqId })`, dan `errorHandler.ts` belum mencatat detail error internal `500` ke logger dengan `request_id`.
-   - File di `backend/src/repositories/` masih melempar `new Error("...")` biasa (yang diubah menjadi `500 Internal Server Error` oleh `errorHandler`) alih-alih `AppError` (`400`/`403`/`409`/`422`), dan query Haversine di `merchantQuery.repository.ts` belum meng-clamp argumen `ACOS(...)` (`LEAST(1.0, GREATEST(-1.0, ...))`).
-   - `backend/src/server.ts` belum menjalankan background scheduler (`node-cron`) maupun membersihkannya saat graceful shutdown.
-3. **Modul yang Masih Kosong & Menjadi Fokus Utama Roadmap Ini:**
-   - `backend/src/modules/uploads/` (upload + kompresi + akses privat QRIS/bukti bayar)
-   - `backend/src/modules/devices/` (registrasi FCM token)
-   - `backend/src/modules/public/` (katalog menu terdekat, toko, kategori, profil/keluhan/banding pelanggan)
-   - `backend/src/modules/merchant/` (profil toko, jam operasional, radius/ongkir, QRIS statis, menu/stok, laporan)
-   - `backend/src/modules/orders/` (preview cart, checkout COD/QRIS, tracking, cancel, aksi toko, refund, fraud report)
-   - `backend/src/modules/admin/` (statistik dashboard, verifikasi toko, moderasi fraud/banding/keluhan/refund, system settings, audit logs)
-   - `backend/src/services/` (`qris.service.ts`, `notification.service.ts`, `realtime.service.ts`, `storage.service.ts`) & `backend/src/jobs/` (cron timer & reset stok).
-4. **Batas Scope Dokumen Ini:** Hanya mencakup Backend API, Services, Background Jobs, & API Integration Tests. *Implementasi skema database baru, modul Auth yang sudah selesai, serta UI Flutter/React.js berada di luar scope dokumen ini.*
+1. **Kondisi Paket & Aplikasi Frontend Saat Ini (Masih Prototype Blueprint Lama):**
+   - `packages/joufood_core/`: baru berisi kerangka dasar (`app_theme.dart` dengan warna primer biru generik, `dio_client.dart`, `token_storage.dart`, `app_button.dart`, `state_view.dart` tanpa skeleton, `formatters.dart`), dan **belum memiliki** `AppTextField`, `ConfirmDialog`, `AppSnackbar`, `AppNetworkImage`, model Dart bertipe ketat, maupun `OfflineBanner`.
+   - **Bug Penting di `packages/joufood_core/lib/network/dio_client.dart`:**
+     - Pada error interceptor `401`, pemanggilan `POST /auth/refresh` belum mengirimkan `data: { 'refresh_token': ... }` untuk klien `mobile`, serta masih memakai flag boolean `_refreshing` sederhana (bukan `QueuedInterceptor`/lock, sehingga request paralel saat token expired akan gagal).
+     - `base_url_io.dart` masih meng-hardcode IP LAN lokal (`192.168.1.16`).
+   - `apps/customer_app/lib/main.dart` & `apps/merchant_app/lib/main.dart`: masih berupa **1 file tunggal** (~200–260 baris) yang mencampur UI, `DioClient`, dan `Map<String, Object?>` mentah, serta masih memanggil endpoint blueprint lama (`/stores`, `/merchant/orders`, login `{ identifier, password }` tanpa `actor_type` dan tanpa OTP WhatsApp) — **melanggar `5.Aturan Frontend.md` §1**.
+   - **Ketidaksesuaian Stack di `apps/admin_web/`:**
+     - Folder `apps/admin_web/` saat ini berisi prototype **Flutter Web** (`lib/main.dart`), padahal [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (§1) menetapkan:
+       * **JouFood Customer:** **Flutter (mobile)** (`apps/customer_app`)
+       * **JouFood Merchant:** **Flutter (mobile)** (`apps/merchant_app`)
+       * **JouFood Admin:** **React.js (website)**
+     - Oleh karena itu, dalam roadmap ini `apps/admin_web/` dimigrasikan/dibangun ulang memakai **React.js + TypeScript + Vite + Tailwind CSS + Axios** sesuai ketetapan PRD dan mencakup seluruh aturan web semantik pada `5.Aturan Frontend.md`!
 
-### 0.2 Penyelarasan Aturan Backend, PRD, & Aturan Bisnis
+2. **Catatan Sinkronisasi Kontrak API Backend Saat Ini (`backend/src/modules/`):**
+   Backend REST API sudah memiliki sebagian besar endpoint di `/api/v1/*`, namun pengembang Frontend wajib mencatat hal berikut agar tidak terjebak:
+   - **Auth:** Login memakai `POST /api/v1/auth/login` dengan `{ actor_type: "USER" | "MERCHANT" | "ADMIN", email, password }`, dan registrasi memakai OTP WhatsApp (`/auth/otp/request` & `/auth/otp/verify`).
+   - **Katalog Customer:** memakai `GET /api/v1/categories`, `GET /api/v1/menus`, `GET /api/v1/menus/:id`, `GET /api/v1/merchants/:id` (bukan `/stores`).
+   - **Beberapa Endpoint Backend yang Belum Lengkap / Perlu Dilengkapi Paralel di Backend Sebelum Integrasi Penuh Layar Terkait:**
+     - Di `orders.routes.ts`: route `POST /api/v1/orders/:id/payment-claim` saat ini terdefinisi di dalam handler `POST /:id/refund-dispute` (bug nesting di backend), dan `POST /api/v1/orders/preview` baru mengembalikan echo input tanpa kalkulasi ongkir/total.
+     - Di `merchant.routes.ts`: `GET /me/orders/:id`, `POST /me/orders/:id/reject`, `POST /me/orders/:id/confirm-qris`, `POST /me/orders/:id/dispatch-or-ready`, `POST /me/orders/:id/fail-pickup`, `GET /me/refunds`, `PUT /me/menus/:id`, CRUD toppings, dan `GET /me/reports/sales` belum tersedia sebagai route.
+     - Di `admin.routes.ts`: `GET /merchants/:id`, `PATCH /customers/:id/status`, `GET /appeals`, `GET/PATCH /complaints`, `GET /refunds`, dan `GET /orders` belum tersedia sebagai route.
+   - *Aturan Kerja Frontend:* Buat lapisan `Repository` / `API Service` yang terisolasi per fitur + fixture mock data untuk unit test, dan laporkan/sinkronkan kontrak endpoint di atas jika backend belum dilengkapi.
 
-1. **Strict Layered Architecture & Dependency Injection (`4.Aturan Backend` §1):**
-   ```text
-   HTTP Request -> [RateLimiter / Auth / Validate Boundary]
-     -> Controller  (HANYA baca req, panggil Service, kirim response via sendSuccess)
-     -> Service     (Aturan bisnis BR-01..12, kalkulasi, Haversine, QRIS, orkestrasi, async notif)
-     -> Repository  (Interaksi Prisma/MySQL, transaksi ACID, query batch anti-N+1)
-   ```
-   - Gunakan **Factory Function Dependency Injection** (`createXRepository(prisma)`, `createXService(deps)`, `createXController(service)`, `createXRouter(deps)`) agar unit testing dapat menyuntikkan mock dengan mudah.
-2. **Standar JSON Envelope & Paginasi (`4.Aturan Backend` §2):**
-   - Semua endpoint daftar (`GET /resources`) **wajib** mendukung `page` (default `1`), `limit` (default `10`, **maksimum `100`**), `sort_by`, dan `order` (`asc`/`desc`), serta mengembalikan `meta: { page, limit, total, total_pages }`.
-   - Pertahankan format amplop seragam yang sudah dipakai `response.ts` dan `errorHandler.ts`:
-     ```json
-     {
-       "success": true,
-       "status": "success",
-       "message": "Data berhasil diambil",
-       "data": {},
-       "meta": { "page": 1, "limit": 10, "total": 100, "total_pages": 10 }
-     }
-     ```
-   - Serialisasi `BigInt` (`id`, kolom Rupiah `BIGINT`) secara eksplisit ke `string` atau `number` pada DTO mapper (jangan kembalikan raw `BigInt` ke `res.json()` agar tidak melempar `TypeError: Do not know how to serialize a BigInt`).
-3. **Rekonsiliasi Upload File (`4.Aturan Backend` Tips vs `PRD` §7 & `BR-12.5`):**
-   - Batas ukuran upload multipart masuk di `multer`: maksimal `5 MB` (`env.UPLOAD_MAX_SIZE_MB`) + validasi **MIME type asli** menggunakan magic bytes (`file-type`: hanya `image/jpeg`, `image/png`, `image/webp`).
-   - Untuk foto menu & bukti bayar, server mengompresi/me-resize via `sharp` di background/async worker pipeline agar hasil tersimpan ringan (`<= 300 KB`, sesuai `PRD` §7 koneksi lemah) dan menghasilkan thumbnail untuk foto menu.
-   - **Khusus QRIS statis (`qris_image_url`):** decode QR string dilakukan sebelum/saat kompresi ringan agar QR tetap terbaca tajam, dan file disimpan di folder **privat** (`uploads/private/...`) yang **tidak** boleh diakses tanpa JWT + validasi hak akses!
-4. **Rekonsiliasi Response Time & Background Tasks (`4.Aturan Backend` §4 & `PRD` §7):**
-   - Target `API p95 < 800 ms`: pengiriman Push Notification FCM dan pencatatan non-kritis harus bersifat **asinkron non-blocking** (dipicu *setelah* transaksi database selesai tanpa membuat HTTP checkout menunggu FCM).
+3. **Batas Scope Dokumen Ini:** Hanya mencakup UI, State Management, Client Routing, API Client & Models, Form Validation, Offline/Cache UX, Aksesibilitas, dan Frontend Tests untuk Customer App, Merchant App, dan Admin Web. *Implementasi server Node.js & skema MySQL berada di luar scope dokumen ini.*
 
-### 0.3 Larangan Keras (Global Guardrails Backend)
-* **Dilarang** menulis `prisma.*`, `$queryRaw`, atau logika perhitungan bisnis di dalam file `*.controller.ts` atau `*.routes.ts`.
-* **Dilarang** menggunakan `SELECT *` atau membiarkan N+1 query (query DB di dalam loop `for`/`map`).
-* **Dilarang** menerima payload dengan field asing (semua skema Zod `body`/`query`/`params` wajib `.strict()`).
-* **Dilarang** mempercayai harga menu, harga topping, jarak, ongkir, atau total bayar yang dikirim oleh frontend.
-* **Dilarang** membocorkan `stack`, raw SQL error, `passwordHash`, `qrisRawString`, atau nomor WhatsApp pelanggan pada pesanan final (`BR-12.3`) di respons JSON.
-* **Dilarang** memblokir event loop dengan operasi file sinkron (`fs.readFileSync`, `fs.writeFileSync`) di dalam request handler.
-* **Dilarang** membiarkan `qris_image_url`, `bukti_bayar_url`, atau `refund_proof_url` dapat diakses tanpa autentikasi.
+### 0.2 Penyelarasan Stack & Aturan Frontend (`5.Aturan Frontend.md`)
+
+| Aspek | Flutter (`customer_app` & `merchant_app` + `joufood_core`) | React.js (`admin_web`) |
+|---|---|---|
+| **Arsitektur & Pemisahan** | `lib/features/<fitur>/{data,providers,widgets,screens}` — Screen hanya presentational; logika API & state di `ChangeNotifier` (`provider`). | `src/features/<fitur>/{services,hooks,components,pages}` — Page/Component presentational; logika API & state di `Custom Hooks`. |
+| **Strict Type Safety** | Model immutable (`fromJson`/`toJson`). **Dilarang** `dynamic` atau `Map<String, Object?>` mentah di widget/screen. | TypeScript `strict: true`. Interface eksplisit untuk `props`, state, & API response. **Dilarang** `any`. |
+| **Design Tokens** | `AppColors`, `AppSpacing` (4, 8, 16, 24, 32), `AppTypography`, `AppTheme` (`ThemeData`). **Dilarang** `Color(0xFF...)` di widget. | `tailwind.config.ts` & CSS variables (palet warna, skala font, spacing kelipatan `4px`). **Dilarang** hex inline di JSX/CSS komponen. |
+| **4 UI States Wajib** | `StateView` (Loading skeleton/shimmer, Empty + CTA, Error + tombol *"Coba Lagi"*, Success). | `<StateBoundary>` (Loading skeleton, Empty + CTA, Error + tombol *"Coba Lagi"*, Success). |
+| **Centralized API Client** | `DioClient` tunggal (`joufood_core`) + `QueuedInterceptor` refresh token + `MobileTokenStorage` (`flutter_secure_storage`). | `apiClient` (`axios.create`) tunggal + `withCredentials: true` + `in-memory` access token + queue interceptor `401`. |
+| **Debouncing & Optimistic UI** | `Debouncer` (`>= 350ms`) di pencarian menu/toko; Optimistic UI pada toggle toko & stok/aktif menu. | `useDebounce` (`>= 350ms`) di pencarian tabel; Optimistic UI pada toggle ringan jika relevan. |
+| **A11y & Responsif** | `SafeArea`, aman dari keyboard (`SingleChildScrollView`), area sentuh minimal **`44x44px`**, kontras tinggi. | Semantic HTML (`<header>`, `<nav>`, `<main>`, `<button>`), `<label>` tiap input, `alt` tiap gambar, navigasi keyboard (`Tab`, `Enter`, `Esc`), responsif mobile/tablet/desktop tanpa horizontal overflow. |
+
+### 0.3 Larangan Keras (Global Guardrails Frontend)
+* **Dilarang** menulis satu file halaman (`page`/`screen`) sepanjang ratusan baris berisi UI + pemanggilan HTTP langsung seperti di `main.dart` saat ini.
+* **Dilarang** memakai `Color(0xFF...)`, hex `#123456`, atau padding/margin angka acak di luar Design Tokens.
+* **Dilarang** memakai tipe `any` (TypeScript) atau `dynamic` / `Map` mentah di UI (Flutter).
+* **Dilarang** menyimpan access/refresh token di `SharedPreferences`, `localStorage`, atau `sessionStorage`!
+* **Dilarang** membiarkan tombol submit bisa diklik ganda saat request berjalan (wajib disabled + loading indicator).
+* **Dilarang** membuat fitur di luar Scope v1 (`PRD` §8): tidak ada form Rating/Ulasan, tidak ada Voucher/Poin Loyalitas, tidak ada Chat in-app (hanya tombol pintas WhatsApp), tidak ada Peta Pelacakan Kurir Live, dan target mobile fokus Android 8.0+ (belum rilis iOS).
 
 > **Template Prompt untuk AI Model Lebih Murah per Tahap:**
-> *"Baca `issue.md` hanya pada bagian `BE-XX` beserta `docs/4.Aturan Backend.md`. Gunakan skema Prisma & repository yang sudah ada di `backend/`. Ikuti arsitektur `Routes/Controller -> Service -> Repository` dengan Dependency Injection, patuhi semua Guardrails, lalu jalankan verifikasi di Acceptance Criteria."*
+> *"Baca `issue.md` hanya pada bagian `FE-XX` beserta `docs/5.Aturan Frontend.md`. Patuhi seluruh Design Tokens, 4 UI States wajib, strict types, pemisahan UI vs Provider/Hook, dan Global Guardrails. Setelah selesai, jalankan linter/analyzer dan test yang tercantum di Acceptance Criteria."*
 
 ---
 
-## 1. Peta Endpoint RESTful `/api/v1/*` Target
+## 1. Struktur Monorepo Frontend Target
 
-| Domain / Modul | Prefix / Endpoint Utama | Aktor / Otorisasi |
-|---|---|---|
-| **System Health** | `GET /api/v1/health` | Publik (Monitoring) |
-| **Uploads & Private Files** | `POST /api/v1/uploads`, `GET /api/v1/files/private/:folder/:filename` | Terautentikasi + RBAC kepemilikan |
-| **Devices (FCM)** | `POST /api/v1/devices/tokens`, `DELETE /api/v1/devices/tokens` | `CUSTOMER`, `MERCHANT` |
-| **Realtime Events** | `GET /api/v1/realtime/events` (SSE / Polling delta) | `CUSTOMER`, `MERCHANT`, `ADMIN` |
-| **Public Catalog** | `GET /api/v1/categories`, `GET /api/v1/menus`, `GET /api/v1/menus/:id`, `GET /api/v1/merchants/:id` | Publik / Customer |
-| **Customer Profile, Complaints & Appeals** | `GET/PATCH /api/v1/customers/me`, `GET/POST /api/v1/complaints`, `GET/POST /api/v1/appeals` | `CUSTOMER` |
-| **Orders (Customer)** | `POST /api/v1/orders/preview`, `GET/POST /api/v1/orders`, `GET /api/v1/orders/:id`, `POST /api/v1/orders/:id/payment-claim`, `POST /api/v1/orders/:id/cancel`, `POST /api/v1/orders/:id/complete`, `POST /api/v1/orders/:id/refund-dispute` | `CUSTOMER` |
-| **Merchant Store, Ongkir, QRIS & Reports** | `GET/PATCH /api/v1/merchants/me`, `PATCH /api/v1/merchants/me/availability`, `PUT /api/v1/merchants/me/shipping-rates`, `PUT /api/v1/merchants/me/qris`, `DELETE /api/v1/merchants/me/qris`, `GET /api/v1/merchants/me/reports/sales` | `MERCHANT` |
-| **Merchant Menus & Stock** | `GET/POST /api/v1/merchants/me/menus`, `PUT/DELETE /api/v1/merchants/me/menus/:id`, `PATCH /api/v1/merchants/me/menus/:id/stock`, `POST/PUT/DELETE /api/v1/merchants/me/menus/:menuId/toppings/:id` | `MERCHANT` |
-| **Merchant Orders & Fraud Reports** | `GET /api/v1/merchants/me/orders`, `GET /api/v1/merchants/me/orders/:id`, `POST .../accept`, `POST .../reject`, `POST .../confirm-qris`, `POST .../dispatch-or-ready`, `POST .../complete`, `POST .../fail-pickup`, `POST .../emergency-cancel`, `GET /api/v1/merchants/me/refunds`, `POST .../refund-confirm`, `POST /api/v1/fraud-reports` | `MERCHANT` |
-| **Admin Dashboard & Moderation** | `GET /api/v1/admin/dashboard`, `GET/PATCH /api/v1/admin/merchants`, `GET/PATCH /api/v1/admin/customers`, `GET/PATCH /api/v1/admin/fraud-reports`, `GET/PATCH /api/v1/admin/appeals`, `GET/PATCH /api/v1/admin/complaints`, `GET /api/v1/admin/refunds`, `GET /api/v1/admin/orders`, `GET/PATCH /api/v1/admin/settings`, `GET /api/v1/admin/audit-logs` | `ADMIN`, `SUPER_ADMIN` |
+```text
+APPS_Jou_Food/
+├── packages/joufood_core/              # Shared Flutter Core (Customer + Merchant)
+│   └── lib/
+│       ├── config/                     # app_colors.dart, app_spacing.dart, app_typography.dart, app_theme.dart
+│       ├── network/                    # dio_client.dart (QueuedInterceptor), api_response.dart, api_exception.dart, realtime_client.dart
+│       ├── storage/                    # token_storage.dart, local_cache.dart (cache menu & offline flag)
+│       ├── models/                     # UserModel, MerchantModel, MenuModel, OrderModel, ComplaintModel, AppealModel, dll.
+│       ├── utils/                      # formatters.dart (Rupiah bulat, WIB), debouncer.dart, validators.dart
+│       └── widgets/                    # app_button.dart, app_text_field.dart, state_view.dart (skeleton), confirm_dialog.dart, app_snackbar.dart, app_network_image.dart, offline_banner.dart
+├── apps/customer_app/                  # Flutter Mobile Pelanggan (Android 8.0+)
+│   └── lib/
+│       ├── app/                        # router.dart (go_router), providers.dart, app.dart
+│       └── features/                   # auth/, home/, store_menu/, cart/, checkout/, payment_qris/, orders/, history/, settings/
+├── apps/merchant_app/                  # Flutter Mobile Toko/UMKM (Android 8.0+)
+│   └── lib/
+│       ├── app/                        # router.dart (go_router), providers.dart, app.dart
+│       └── features/                   # auth/, reports/, orders/, menus/, settings/
+└── apps/admin_web/                     # React.js + Vite + TypeScript + Tailwind CSS (Migrasi dari Flutter Web)
+    └── src/
+        ├── config/                     # env.ts, constants.ts
+        ├── services/                   # apiClient.ts (Axios + Cookie HttpOnly refresh), authService.ts
+        ├── types/                      # Strict TS interfaces untuk Admin, Merchant, Customer, Order, Fraud, Appeal, Complaint, Setting, AuditLog
+        ├── hooks/                      # useDebounce.ts, useAsyncState.ts, custom feature hooks
+        ├── components/                 # Button, InputField, SelectField, Modal/ConfirmModal, DataTable, StateBoundary, Toast, Layout (Header/Sidebar/Main)
+        └── features/                   # auth/, dashboard/, merchants/, customers/, moderation/, complaints_refunds/, orders/, settings/, audit_logs/
+```
 
 ---
 
-## 2. Tahapan Implementasi Backend (15 Issue Terurut)
+## 2. Tahapan Implementasi Frontend (15 Issue Terurut)
 
 ---
 
-### TAHAP 0: Penguatan Fondasi Server, Helper Bersama, & Perbaikan Repository
+### TAHAP 0: Fondasi Shared Flutter Core (`packages/joufood_core`)
 
-#### BE-01: Penguatan `app.ts`, Correlation ID Logging, `BigInt` Serializer, & Health Check
-* **Dependensi:** Tidak ada (fondasi server + auth sudah ada)
-* **Target File:** `backend/src/app.ts`, `backend/src/middlewares/correlationId.ts`, `backend/src/middlewares/errorHandler.ts`, `backend/src/utils/pagination.ts`, `backend/src/utils/serializer.ts`
-* **Referensi Aturan:** [docs/4.Aturan Backend.md](./docs/4.Aturan%20Backend.md) (§2, §3, §5)
-* **Tujuan:** Menyempurnakan middleware global agar setiap request terlacak via `request_id`, error `500` tercatat di log terstruktur tanpa bocor ke klien, serta serialisasi `BigInt`/paginasi terstandar di seluruh modul.
+#### FE-01: Design Tokens Lengkap, Atomic Widgets, & Strict Dart Models (`joufood_core`)
+* **Dependensi:** Tidak ada (mulai dari sini)
+* **Target File:** `packages/joufood_core/lib/config/*`, `widgets/*`, `models/*`, `utils/*`, `joufood_core.dart`
+* **Referensi Aturan:** [docs/5.Aturan Frontend.md](./docs/5.Aturan%20Frontend.md) (§1, §2, §3, §4, §5), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (§7 Koneksi lemah & Kegunaan)
+* **Tujuan:** Melengkapi shared core Flutter agar aplikasi Customer & Merchant konsisten secara visual, bertipe ketat, dan mematuhi 4 UI states + area sentuh minimal `44x44px`.
 * **Task Checklist:**
-  - [ ] Sambungkan `req.requestId` ke `pinoHttp({ logger, genReqId: (req) => req.requestId })` di `app.ts` agar semua log otomatis memuat `req.id` (`correlation_id`).
-  - [ ] Perbarui `errorHandler.ts`: log error tak terduga (`!(err instanceof AppError)`) dengan `req.log.error({ err, request_id: req.requestId })`, dan pastikan `stack` maupun raw Prisma/MySQL error **tidak pernah** dikirim ketika `NODE_ENV === "production"`.
-  - [ ] Buat `backend/src/utils/pagination.ts`:
-    - `paginationQuerySchema`: Zod object untuk `page` (default `1`, int >= 1), `limit` (default `10`, int `1..100` — **tolak/batasi maks 100**), `sort_by`, `order` (`'asc' | 'desc'`).
-    - `buildPaginationMeta(page, limit, total)` mengembalikan `{ page, limit, total, total_pages }`.
-  - [ ] Buat `backend/src/utils/serializer.ts`: helper konversi `BigInt` -> `string` (atau `number` aman untuk nominal Rupiah) dan `Prisma.Decimal` -> `number` agar tidak pernah terjadi error serialisasi JSON.
-  - [ ] Pastikan `GET /api/v1/health` menggunakan `sendSuccess` dan mengembalikan status `db: "connected"` + `uptime` + `timestamp_utc` (dan status `503` jika koneksi DB gagal).
+  - [ ] Pecah `app_theme.dart` menjadi file tokens terstruktur (`app_colors.dart` termasuk warna warning merah wajib QRIS & status badge, `app_spacing.dart` kelipatan `4.0`/`8.0`, `app_typography.dart`, `app_theme.dart` Material 3).
+  - [ ] Perbarui `StateView` di `widgets/state_view.dart`:
+    - **Loading State:** tampilkan widget **skeleton loader** (atau `loadingBuilder` kustom untuk daftar kartu) — hindari layar kosong.
+    - **Empty State:** terima `emptyTitle`, `emptyMessage`, serta tombol aksi opsional (`emptyActionLabel` + `onEmptyAction`).
+    - **Error State:** tampilkan pesan kesalahan bahasa Indonesia yang ramah beserta tombol **"Coba Lagi"** (`minHeight: 44`).
+  - [ ] Tambahkan Atomic Widgets baru (`minTouchTarget >= 44x44px`):
+    - `AppTextField`: dukungan label aksesibel, validasi real-time inline (`errorText` di bawah input), `maxLength` counter.
+    - `ConfirmDialog`: modal konfirmasi standar sebelum aksi destruktif / kritis.
+    - `AppSnackbar`: helper toast/snackbar konsisten (sukses, peringatan, error).
+    - `AppNetworkImage`: wrapper `CachedNetworkImage` dengan placeholder, `memCacheWidth` untuk hemat RAM HP kelas menengah ke bawah, dan fallback icon error (serta dukungan `headers: {'Authorization': 'Bearer ...'}` untuk gambar privat di Merchant!).
+    - `OfflineBanner`: banner indikator status koneksi terputus / mode cache.
+  - [ ] Perbarui `CurrencyFormatter`: format bilangan bulat Rupiah (`Rp18.000`, tanpa desimal `,00`), dan helper format waktu ke **WIB (`UTC+7`)**.
+  - [ ] Buat model Dart immutable bertipe ketat di `lib/models/` (tanpa `dynamic` di UI, parsing aman untuk angka/string `BigInt` dari JSON): `UserModel`, `MerchantModel`, `ShippingRateModel`, `CategoryModel`, `MenuModel`, `MenuToppingModel`, `OrderModel`, `OrderItemModel`, `OrderStatusLogModel`, `ComplaintModel`, `AppealModel`, `SalesReportModel`.
 * **Guardrails:**
-  - **Dilarang** mengizinkan `limit > 100` pada endpoint daftar.
-  - **Dilarang** menyentuh `uploads/private` dari `express.static`; hanya `uploads/public` (misal foto menu/thumbnail) yang boleh disajikan via static route!
+  - **Dilarang** memakai `Color(0xFF...)` atau angka jarak acak di widget selain file token (`app_colors.dart`, `app_spacing.dart`).
+  - **Dilarang** mengekspor tipe `dynamic` pada parameter model/widget.
 * **Acceptance Criteria:**
-  - Response header `X-Request-Id` sama dengan field `req.id` di log JSON Pino.
-  - Request ke `GET /api/v1/menus?limit=500` (atau helper paginasi) ditolak `422` atau dibatasi <= 100.
-  - Pada `NODE_ENV=production`, error `500` hanya mengembalikan pesan generik tanpa properti `stack`.
+  - `flutter analyze` pada `packages/joufood_core` 0 error & 0 warning.
+  - Widget test membuktikan `StateView` merender 4 kondisi (Loading, Empty+CTA, Error+Retry, Success) dan `AppButton` memiliki dimensi sentuh `>= 44px` serta menonaktifkan klik saat `isLoading: true`.
 
 ---
 
-#### BE-02: Adapter `AppError` pada Repositories, Clamp Haversine, & Helper Operasional Toko
-* **Dependensi:** `BE-01`
-* **Target File:** `backend/src/repositories/*.ts`, `backend/src/utils/storeSchedule.ts`, `backend/src/config/settings.ts`
-* **Referensi Aturan:** [docs/4.Aturan Backend.md](./docs/4.Aturan%20Backend.md) (§1, §3, §4), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-01`, `BR-09.1`, `BR-09.3`)
-* **Tujuan:** Memastikan seluruh repository yang sudah ada mengembalikan HTTP error yang akurat (`400`/`403`/`409`/`422`, bukan `500`) dan memiliki helper jadwal buka toko WIB yang presisi.
+#### FE-02: Perbaikan `DioClient` (Refresh Queue + Retry Sinyal Lemah), Cache Lokal, & Realtime Client
+* **Dependensi:** `FE-01`
+* **Target File:** `packages/joufood_core/lib/network/*`, `packages/joufood_core/lib/storage/local_cache.dart`
+* **Referensi Aturan:** [docs/5.Aturan Frontend.md](./docs/5.Aturan%20Frontend.md) (§3, §4 Cache Awareness), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-S-05`, §7 Koneksi lemah)
+* **Tujuan:** Memperbaiki bug refresh token di `DioClient`, menambahkan retry otomatis untuk request GET saat sinyal seluler lemah, menyediakan cache menu lokal, dan client pembaruan status real-time.
 * **Task Checklist:**
-  - [ ] Ganti semua `throw new Error(...)` di `merchantQuery.repository.ts`, `orderCreate.repository.ts`, `orderTransition.repository.ts`, dan `moderation.repository.ts` dengan `AppError` (`badRequest`, `forbidden`, `notFound`, `conflict`, atau `validationError`).
-  - [ ] Perbaiki rumus Haversine MySQL di `merchantQuery.repository.ts` agar nilai dalam `ACOS(...)` selalu di-clamp menggunakan `LEAST(1.0, GREATEST(-1.0, ...))` (mencegah `NULL`/domain error jika koordinat pelanggan dan toko identik).
-  - [ ] Buat `backend/src/utils/storeSchedule.ts`: fungsi `isMerchantOpenNow(merchant, nowUtc)`:
-    - Jika `statusToko !== 'AKTIF'` -> `false`.
-    - Jika `!autoScheduleEnabled` -> ikuti `isOpenManual` (`BR-09.1`).
-    - Jika `autoScheduleEnabled`: konversi `nowUtc` ke jam WIB (`HH:MM`). Dukung jam operasional normal (`08:00`–`21:00`) **dan** jam tutup lewat tengah malam (`18:00`–`02:00`, `BR-09.1`). Pertimbangkan override manual hingga jadwal berikutnya bila dipakai, atau aturan eksplisit sesuai `BR-09.1`.
-  - [ ] Perluas `backend/src/config/settings.ts` dengan `getSystemSettings(keys)` untuk membaca seluruh 23 parameter `system_settings` dari DB.
+  - [ ] Perbaiki `dio_client.dart`:
+    - Gunakan `QueuedInterceptor` (dari `dio`) agar jika 3 request API paralel menerima `401`, hanya **1** panggilan `POST /auth/refresh` yang berjalan sementara 2 lainnya mengantre lalu diulang dengan token baru.
+    - Saat `clientType == 'mobile'`, **wajib** kirim `data: {'refresh_token': await tokenStorage.readRefreshToken()}` pada `POST /auth/refresh`!
+    - Tambahkan callback `VoidCallback? onSessionExpired` ketika refresh token gagal/habis agar UI otomatis mengarahkan user ke layar Login.
+    - Tambahkan retry otomatis (maksimal 2x dengan exponential backoff `500ms`, `1500ms`) **hanya** untuk metode `GET` yang mengalami `connectionError` / `receiveTimeout` (ramah sinyal 4G Sijunjung, `PRD` §7).
+  - [ ] Perbaiki `base_url_io.dart`: gunakan `http://10.0.2.2:3000/api/v1` sebagai default Android emulator (bukan IP LAN hardcode `192.168.1.16`), dan prioritaskan `--dart-define=API_BASE_URL=...`.
+  - [ ] Buat `ApiException` & `ApiResponse<T>` / `PaginatedResponse<T>` (`meta: PaginationMeta`) yang mengubah `DioException` menjadi pesan error Bahasa Indonesia ramah pengguna.
+  - [ ] Buat `LocalCacheService` (misal `shared_preferences` atau file JSON ringan hanya untuk cache daftar kategori/menu non-sensitif — **jangan pernah** simpan token di sini!) dengan flag `isFromCache` & timestamp untuk mendukung `PRD` §7 (*ada cache menu*).
+  - [ ] Buat `RealtimeClient`: koneksi SSE `GET /api/v1/realtime/events` (header `Authorization: Bearer ...`) dengan auto-reconnect + fallback polling saat SSE terputus.
 * **Guardrails:**
-  - Perubahan `AppError` di repository tidak boleh mematahkan existing test di `backend/src/repositories/__tests__/database.integration.test.ts` (update ekspektasi error jika perlu, tetap jalankan terhadap MySQL nyata).
+  - **Dilarang** mengulang (auto-retry) request `POST`/`PUT`/`PATCH`/`DELETE` secara otomatis kecuali jika jelas punya `Idempotency-Key`!
+  - **Dilarang** menyimpan `access_token` atau `refresh_token` di `LocalCacheService` (`SharedPreferences`); token tetap eksklusif di `MobileTokenStorage` (`flutter_secure_storage`).
 * **Acceptance Criteria:**
-  - `findActiveMerchantsNear` tidak error ketika `lat === merchant.lat && lng === merchant.lng` (`jarak_km = 0`).
-  - Unit test `isMerchantOpenNow` lulus untuk skenario lewat tengah malam (`18:00`–`02:00` WIB pada pukul `23:30 WIB`, `01:00 WIB`, dan `03:00 WIB`).
-  - `npm test` existing lulus 100%.
+  - Unit test dengan mock `Dio` adapter membuktikan: 2 request paralel `401` hanya memanggil `/auth/refresh` 1 kali (dengan `refresh_token` di body mobile) dan keduanya sukses ter-retry.
+  - Request `GET` yang timeout sekali otomatis di-retry hingga berhasil.
 
 ---
 
-### TAHAP 1: Layanan Infrastruktur (Upload Privat, QRIS EMVCo, FCM, & Realtime)
+### TAHAP 1: Aplikasi Mobile Pelanggan (`apps/customer_app` — Flutter)
 
-#### BE-03: Layanan Upload & Kompresi Gambar (`sharp`) + Akses File Privat (`BR-12.5`)
-* **Dependensi:** `BE-01`
-* **Target File:** `backend/src/services/storage.service.ts`, `backend/src/middlewares/upload.ts`, `backend/src/modules/uploads/` (`upload.schema.ts`, `upload.controller.ts`, `upload.routes.ts`)
-* **Referensi Aturan:** [docs/4.Aturan Backend.md](./docs/4.Aturan%20Backend.md) (Tips Upload File & §3), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-S-07`, §7 Koneksi lemah), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-12.5`)
-* **Tujuan:** Menangani unggahan foto menu (publik + thumbnail) serta unggahan QRIS/bukti bayar/bukti refund (privat, wajib terotorisasi) dengan validasi magic bytes dan kompresi `<= 300 KB`.
+#### FE-03: Refactor Struktur `customer_app`, Routing (`GoRouter`), Auth, OTP WA, & Status Akun
+* **Dependensi:** `FE-02`
+* **Target File:** `apps/customer_app/lib/app/*`, `apps/customer_app/lib/features/auth/*`
+* **Referensi Aturan:** [docs/5.Aturan Frontend.md](./docs/5.Aturan%20Frontend.md) (§1–§5), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-C-01`–`03`, `FR-C-43`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-05.4`, `BR-05.9`–`11`, `BR-06`, `BR-12.1`)
+* **Tujuan:** Memecah prototipe `main.dart` menjadi arsitektur modular (`Provider` + `Repository` + `Screen`) dengan alur Auth, OTP WhatsApp 6 digit, dan penanganan akun terblokir/cooldown.
 * **Task Checklist:**
-  - [ ] Install `sharp` di `backend/` untuk resize/kompresi asinkron non-blocking.
-  - [ ] Buat `upload.middleware.ts` memakai `multer.memoryStorage()` dengan batas `env.UPLOAD_MAX_SIZE_MB` (default `5MB`).
-  - [ ] Buat `StorageService`:
-    - Validasi **real MIME type** menggunakan `file-type` (`await fileTypeFromBuffer(buffer)`) — hanya izinkan `image/jpeg`, `image/png`, `image/webp`. Tolak file spoofed (misal `.txt`/`.exe` di-rename `.jpg`) dengan `422`.
-    - Gunakan pemrosesan async `sharp` untuk mengompresi foto `menu`, `payment_proof`, `refund_proof` ke WebP/JPEG `<= 300 KB` (dan buat versi thumbnail `thumb_*` untuk `menu` agar halaman beranda cepat di 4G).
-    - Untuk `folder = 'qris'`: simpan resolusi cukup tinggi namun tetap terkompresi ringan agar kode QR tidak pecah saat di-scan!
-    - Pisahkan penyimpanan disk:
-      - `uploads/public/menus/...` (disajikan via `/uploads/public/...` di `app.ts`).
-      - `uploads/private/{qris|payment_proofs|refund_proofs}/...` (**TIDAK** disajikan via `express.static`).
-  - [ ] Buat endpoint:
-    - `POST /api/v1/uploads` (`authenticate`, field `folder`: `'menus' | 'qris' | 'payment_proofs' | 'refund_proofs'`): validasi role yang berhak mengunggah per folder (`menus`/`qris`/`refund_proofs` -> `MERCHANT`; `payment_proofs` -> `CUSTOMER`), kembalikan `{ url, thumbnail_url? }`.
-    - `GET /api/v1/files/private/:folder/:filename` (`authenticate`): cek kepemilikan file sebelum `res.sendFile(...)` async:
-      - `payment_proofs` / `refund_proofs`: hanya boleh diakses oleh `CUSTOMER` pemilik order, `MERCHANT` tujuan order, atau `ADMIN`/`SUPER_ADMIN`.
-      - `qris`: hanya boleh diakses oleh `MERCHANT` pemilik atau `ADMIN`/`SUPER_ADMIN` (pelanggan mendapatkan string/render QRIS via endpoint order/bayar, bukan direct URL mentah file statis publik jika tidak berhak, per `BR-12.5`).
+  - [ ] Hapus kode UI monolitik dari `apps/customer_app/lib/main.dart`; pindahkan setup ke `app/app.dart`, `app/router.dart` (`StatefulShellRoute` untuk 4 tab navbar kiri-ke-kanan: **Beranda · Pesanan · Riwayat · Pengaturan**), dan `MultiProvider`.
+  - [ ] Buat `AuthRepository` & `AuthProvider`:
+    - Login (`POST /api/v1/auth/login` dengan `actor_type: "USER"`, `email`, `password`). Jika server membalas `403` akun belum verifikasi OTP, arahkan langsung ke layar OTP (`BR-06.4`).
+    - Register (`actor_type: "USER"`, `nama`, `email`, `no_wa`, `password`, checkbox wajib **Syarat & Ketentuan** serta **Kebijakan Privasi** `accept_tnc` & `accept_privacy` per `BR-12.1`).
+    - Kirim & Verifikasi OTP 6 digit (`POST /auth/otp/request` & `/otp/verify`) dengan countdown resend **60 detik** (`BR-06.3`).
+    - Lupa Password via OTP WhatsApp (`POST /auth/forgot-password`).
+    - Registrasi FCM token perangkat (`POST /devices/tokens`) setelah login sukses, dan hapus saat logout.
+  - [ ] Buat UI Screens terpisah (aman dari keyboard via `SafeArea` + `SingleChildScrollView`, validasi real-time di bawah field, `AppButton` anti double-submit):
+    - `LoginScreen`, `RegisterScreen`, `OtpVerifyScreen`, `ForgotPasswordScreen`.
+    - `BlockedAppealScreen`: tampil bila `statusAkun == 'DIBLOKIR'`, menampilkan alasan dan form **Ajukan Banding** (`POST /api/v1/customers/appeals`, `FR-C-43`).
 * **Guardrails:**
-  - **Dilarang** menggunakan operasi file sinkron (`fs.readFileSync`/`writeFileSync`) — wajib `fs/promises`.
-  - **Dilarang** mempercayai `req.file.mimetype` atau ekstensi filename tanpa validasi magic bytes `file-type`.
+  - File `*Screen` dilarang memanggil `Dio` langsung — semua komunikasi API lewat `AuthRepository` & `AuthProvider`.
 * **Acceptance Criteria:**
-  - Mengunggah file teks yang di-rename `.png` ditolak `422`.
-  - Mengakses URL `/api/v1/files/private/payment_proofs/...` tanpa token -> `401`; diakses oleh customer lain yang bukan pemilik order -> `403`.
-  - Foto menu 2 MB terkompresi menjadi <= ~300 KB beserta thumbnail.
+  - Customer bisa register (wajib centang S&K & Privasi), verifikasi OTP 6 digit, login, dan mempertahankan sesi setelah app di-restart.
+  - Menekan tombol Masuk saat loading tidak memicu request login kedua.
 
 ---
 
-#### BE-04: Layanan Validasi QRIS Statis & Konversi QRIS Bernominal EMVCo (`BR-02`)
-* **Dependensi:** `BE-01`
-* **Target File:** `backend/src/services/qris.service.ts`, `backend/src/services/__tests__/qris.service.test.ts`
-* **Referensi Aturan:** [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-S-03`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-02.B`, `BR-02.C`)
-* **Tujuan:** Menyediakan modul murni (testable via DI) untuk memvalidasi gambar/string QRIS statis milik toko dan mengonversinya menjadi string QRIS bernominal terkunci sesuai standar EMVCo QRIS.
+#### FE-04: Beranda Customer — GPS Terdekat, Search Debounced `350ms`, Kategori, Cache, & Detail Menu
+* **Dependensi:** `FE-03`
+* **Target File:** `apps/customer_app/lib/features/home/*`, `apps/customer_app/lib/features/store_menu/*`
+* **Referensi Aturan:** [docs/5.Aturan Frontend.md](./docs/5.Aturan%20Frontend.md) (§1, §3, §5), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-C-10`–`12`, §7 Performa/Koneksi Lemah), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-04.2`, `BR-07.3`)
+* **Tujuan:** Menampilkan etalase menu dari toko terdekat di Kecamatan Sijunjung dengan cepat pada jaringan 4G, lengkap dengan cache saat sinyal lemah dan debounced search.
 * **Task Checklist:**
-  - [ ] Install library decode QR gambar (misal `jsqr` + `sharp` untuk ekstrak raw RGBA buffer, serta `qrcode` jika ingin helper render SVG/PNG data URI bila diperlukan).
-  - [ ] Implementasikan parser/builder TLV (Tag-Length-Value) EMVCo + `computeCrc16Ccitt(payload)` (polinomial `0x1021`, init `0xFFFF`):
-    - `decodeQrFromImageBuffer(buffer)`: ekstrak string mentah QR dari gambar QRIS yang diunggah toko.
-    - `validateStaticQris(rawString)`:
-      1. Cek panjang & format TLV valid serta cocokkan **CRC16 tag 63** (`BR-02.5`).
-      2. Cek **tag `00 === "01"`** (Payload Format Indicator).
-      3. Cek **tag `01 === "11"`** (Point of Initiation Method = Statis; tolak QR dinamis `12` atau QR rusak dengan pesan `422` yang jelas!).
-    - `generateNominalQris(rawStaticString, totalBayar: bigint)`:
-      1. Parse TLV root, ubah **tag `01` menjadi `"12"`** (Dinamis).
-      2. Set/sisipkan **tag `54`** dengan string integer Rupiah (`totalBayar.toString()`).
-      3. Jangan ubah tag merchant (`26`–`45`, `51`, `52`, `53`, `58`, `59`, `60`, dll.).
-      4. Urutkan tag root menaik secara leksikografis (`00`..`62`), akhiri dengan `"6304"`, lalu hitung ulang **CRC16-CCITT** (`4` hex uppercase) di tag `63` (`BR-02.6`).
+  - [ ] Tambahkan paket lokasi (`geolocator`) + peta gratis OpenStreetMap (`flutter_map` + `latlong2` — sesuai `PRD` §7 biaya Rp0).
+  - [ ] Buat `CatalogRepository` & `HomeProvider`:
+    - Muat lokasi GPS perangkat (`lat`, `lng`) dan simpan koordinat terakhir (fallback manual pilih pin di peta Sijunjung bila izin GPS ditolak).
+    - Muat daftar `categories` (`GET /api/v1/categories`) dan daftar `menus` berpaginasi (`GET /api/v1/menus?lat=...&lng=...&page=...&limit=15&category_id=...&search=...`).
+    - Simpan hasil halaman pertama ke `LocalCacheService`: jika jaringan mati/lemah, tampilkan data cache + `OfflineBanner` *"Menampilkan data tersimpan (offline)"*.
+    - Search bar menggunakan `Debouncer(delay: Duration(milliseconds: 350))` (`>= 300ms`).
+  - [ ] Pecah komponen modular (`widgets/`):
+    - `LocationBar` (tampilkan status GPS/koordinat + tombol ubah pin).
+    - `CategoryFilterChips` (Semua, Makanan, Minuman, Camilan, dll.).
+    - `MenuGridCard`: thumbnail lazy-load (`AppNetworkImage`), nama menu, nama toko, kategori, harga (`Rp`), jarak toko (`1.2 km`), serta **visual status jelas**: kartu abu-abu non-interaktif berlabel **`Habis`** jika `is_habis` (`BR-04.2`), dan label **`Toko Tutup`** jika `!is_toko_buka` (`BR-07.3`).
+    - `StateView` menangani 4 state (Skeleton Grid saat loading, Empty + tombol *Reset Filter*, Error + tombol *Coba Lagi*, Success + infinite scroll pagination).
+  - [ ] Buat `MenuDetailScreen` / BottomSheet (`GET /api/v1/menus/:id`) + `StoreDetailScreen` (`GET /api/v1/merchants/:id`):
+    - Deskripsi menu, pilihan `menu_toppings` beserta harga tambahan, pemilih jumlah (`qty`), catatan (`maxLength: 200`, `BR-07.4`), dan tombol **Tambah ke Keranjang** (terkunci bila `Habis` atau `Toko Tutup`).
 * **Guardrails:**
-  - Fungsi `validateStaticQris` dan `generateNominalQris` wajib murni dan deterministik (tidak bergantung DB/jaringan).
+  - Daftar menu wajib memakai `ListView.builder` / `GridView.builder` dengan `ScrollController` pagination (dilarang merender ratusan item sekaligus tanpa pagination).
 * **Acceptance Criteria:**
-  - Unit test dengan contoh string QRIS EMVCo valid: `validateStaticQris` menerima tag `01=11` dengan CRC valid dan menolak CRC salah / tag `01=12`.
-  - Hasil `generateNominalQris(raw, 25000n)` lolos verifikasi ulang CRC16, memiliki tag `01=12`, tag `54=25000`, dan tidak mengubah tag merchant.
+  - Mengetik cepat `"nasi goreng"` hanya mengirim 1 request API setelah berhenti mengetik >= 350ms.
+  - Menu berstatus `Habis` tampil abu-abu dan tidak bisa ditambahkan ke keranjang.
 
 ---
 
-#### BE-05: Modul `devices` & Layanan Push Notification FCM Non-Blocking (`BR-11`)
-* **Dependensi:** `BE-01`
-* **Target File:** `backend/src/modules/devices/` (`device.schema.ts`, `device.repository.ts`, `device.service.ts`, `device.controller.ts`, `device.routes.ts`), `backend/src/services/notification.service.ts`
-* **Referensi Aturan:** [docs/4.Aturan Backend.md](./docs/4.Aturan%20Backend.md) (§1, §4), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-M-21`, `FR-S-05`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-11`)
-* **Tujuan:** Mengelola token FCM perangkat pelanggan/toko serta mengirim push notification asinkron berprioritas tinggi tanpa memblokir HTTP response.
+#### FE-05: Keranjang 1-Toko, Checkout (`Delivery` / `Pick-up`), Pin Peta OpenStreetMap, & Timer 30 Detik COD
+* **Dependensi:** `FE-04`
+* **Target File:** `apps/customer_app/lib/features/cart/*`, `apps/customer_app/lib/features/checkout/*`
+* **Referensi Aturan:** [docs/5.Aturan Frontend.md](./docs/5.Aturan%20Frontend.md) (§3, §4), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-C-13`–`15`, Goals < 2 menit), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-01`, `BR-02.A`, `BR-03.1`, `BR-07`)
+* **Tujuan:** Menyediakan alur keranjang hingga Buat Pesanan yang ringkas (target median < 2 menit) dengan validasi ulang di server dan proteksi anti-double-order.
 * **Task Checklist:**
-  - [ ] Buat modul `devices` (layered + DI) dan mount `/api/v1/devices` di `app.ts`:
-    - `POST /api/v1/devices/tokens` (`authenticate`, `authorizeRoles('CUSTOMER', 'MERCHANT')`): upsert `fcm_token` dan `platform` (`ANDROID` | `WEB`) ke tabel `device_tokens`.
-    - `DELETE /api/v1/devices/tokens` (`authenticate`): hapus `fcm_token` saat logout agar akun lama tidak menerima notif.
-  - [ ] Buat `NotificationService` (`backend/src/services/notification.service.ts`):
-    - Jika `!firebaseReady` (dev/test tanpa service account), jalankan mode *dry-run* dengan structured log `logger.info`.
-    - Sediakan method spesifik sesuai tabel peristiwa `BR-11`:
-      - `notifyMerchantNewOrder(merchantId, orderSummary)` -> `android.priority = 'high'`, `channelId = 'joufood_new_order_alarm'`, `sound = 'order_alarm'`.
-      - `notifyMerchantOrderReminder(merchantId, orderSummary)` -> pengingat menit ke-5.
-      - `notifyCustomerOrderStatus(userId, orderSummary, eventType)` -> diterima, ditolak, diantar/siap diambil, selesai, dibatalkan.
-      - `notifyOrderSystemCancelled(userId, merchantId, orderSummary)` -> batal otomatis oleh sistem.
-      - `notifyRefundUpdate(userId, merchantId, orderSummary)` -> menunggu refund / sudah direfund.
-      - `notifyCustomerModeration(userId, type, payload)` -> peringatan valid ke-1/ke-2, blacklist, hasil banding.
-      - `notifyMerchantVerification(merchantId, status, reason?)` -> disetujui, ditolak, ditangguhkan.
-    - Bersihkan otomatis `fcm_token` dari `device_tokens` jika FCM melempar `messaging/registration-token-not-registered`.
+  - [ ] Buat `CartProvider`:
+    - Terapkan aturan **1 Keranjang = 1 Toko (`BR-07.1`)**: jika menambah menu dari `merchant_id` berbeda saat keranjang terisi, tampilkan `ConfirmDialog` (*"Ganti Toko? Keranjang dari toko sebelumnya akan dikosongkan"*).
+  - [ ] Buat `CheckoutProvider` & `CheckoutScreen` (aman keyboard & `SafeArea`):
+    - Toggle **Delivery** vs **Pick-up** (`BR-01.1`).
+    - Jika **Delivery**: widget peta **OpenStreetMap** (`flutter_map`) dengan pin tengah yang bisa digeser + input **Catatan Patokan** + alamat (`US-C-11`, `BR-01.6`).
+    - Panggil `POST /api/v1/orders/preview` setiap kali tipe layanan atau pin lokasi berubah untuk mendapatkan jarak, ongkir, validasi radius, dan perubahan harga/stok terbaru (`BR-07.2` — tampilkan banner bila ada harga/stok berubah).
+    - Jika jarak melebihi `max_radius_km` (Delivery) atau toko tutup: **kunci tombol Buat Pesanan** dan tampilkan teks persis `"Di luar jangkauan pengantaran toko"` / `"Toko Tutup"` (`BR-01.3`, `BR-07.3`).
+    - Pilihan Metode Bayar (`BR-02.A`):
+      - `COD / Bayar di Toko`: otomatis disabled jika total >= `Rp100.000` dengan keterangan wajib QRIS (`BR-02.2`).
+      - `QRIS`: jika toko belum punya QRIS valid (`!qris_is_valid`), tampilkan keterangan *"Toko ini belum menerima QRIS"* (`BR-02.3`) dan kunci checkout bila total >= Rp100.000.
+    - Tampilkan rincian transparan: Subtotal + Ongkir = Total Bayar (`FR-C-06`).
+    - Saat tap **Buat Pesanan**: generate `Idempotency-Key` UUID per draft checkout (simpan di state sampai selesai/berubah agar retry tidak menggandakan pesanan!), nonaktifkan tombol (`isLoading: true`).
+  - [ ] Buat `CodCancelTimerScreen` / Sheet (`DRAFT_TIMER_30S`, `FR-C-15`, `BR-03.1`):
+    - Hitung mundur **30 detik** berdasarkan `expires_at` dari server, tombol **Batalkan Pesanan** (hanya di 30s), dan auto-transisi ke detail pesanan `MENUNGGU_KONFIRMASI` saat timer habis.
 * **Guardrails:**
-  - Pemanggilan `notificationService.*` dari Service **harus dibungkus fire-and-forget aman** (`void notificationService....catch(err => logger.warn(...))`) **setelah** transaksi database commit sukses, sehingga kegagalan Firebase tidak pernah menggagalkan transaksi atau menahan HTTP response!
+  - Jangan hitung jarak/ongkir final secara lokal sebagai kebenaran mutlak — selalu pakai angka hasil `POST /orders/preview` dan `POST /orders` dari server!
 * **Acceptance Criteria:**
-  - Endpoint `POST/DELETE /api/v1/devices/tokens` tersambung ke `device_tokens` dengan ownership check.
-  - Unit test membuktikan error pada mock Firebase `messaging().sendEachForMulticast` tidak melempar unhandled rejection dan tetap membersihkan token invalid.
+  - Menambah item dari toko kedua memunculkan `ConfirmDialog` sebelum mengganti keranjang.
+  - Total >= Rp100.000 otomatis menonaktifkan pilihan COD.
+  - Pin di luar radius toko mengunci tombol Buat Pesanan dengan pesan `"Di luar jangkauan pengantaran toko"`.
 
 ---
 
-#### BE-06: Layanan Pembaruan Real-time Saat Aplikasi Terbuka (`FR-S-05`)
-* **Dependensi:** `BE-01`
-* **Target File:** `backend/src/services/realtime.service.ts`, `backend/src/modules/realtime/` (`realtime.controller.ts`, `realtime.routes.ts`)
-* **Referensi Aturan:** [docs/4.Aturan Backend.md](./docs/4.Aturan%20Backend.md) (§4, §5), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-S-05`, `FR-M-21`)
-* **Tujuan:** Menyediakan jalur pembaruan status real-time bagi klien yang sedang terbuka (Customer, Merchant, Admin) menggunakan Server-Sent Events (SSE) ringan yang tidak membebani koneksi 4G/server tunggal.
+#### FE-06: Layar Pembayaran QRIS (`DINAMIS_KONVERSI` vs `STATIS_MANUAL`, Simpan QR, & Bukti Bayar)
+* **Dependensi:** `FE-05`
+* **Target File:** `apps/customer_app/lib/features/payment_qris/*`
+* **Referensi Aturan:** [docs/5.Aturan Frontend.md](./docs/5.Aturan%20Frontend.md) (§3, §4, §5), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-C-16`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-02.C`, `BR-02.D`, `BR-03.2`)
+* **Tujuan:** Memudahkan pelanggan membayar QRIS dengan satu HP (simpan QR ke galeri) atau mode cadangan statis manual dengan hitung mundur 15 menit.
 * **Task Checklist:**
-  - [ ] Buat `RealtimeService` berbasis `EventEmitter` internal (untuk single-server v1 sesuai `PRD` §7 Skalabilitas) yang memetakan subscriber berdasarkan kunci `USER:{id}`, `MERCHANT:{id}`, dan `ADMIN:all`.
-  - [ ] Buat endpoint `GET /api/v1/realtime/events` (`authenticate`):
-    - Set header SSE (`Content-Type: text/event-stream`, `Cache-Control: no-cache`, `Connection: keep-alive`), kirim heartbeat `: ping\n\n` setiap 25 detik agar koneksi proxy/mobile tidak putus, dan bersihkan listener saat `req.on('close')`.
-    - Hanya kirim event milik `req.auth` (atau event antrean admin jika role `ADMIN`/`SUPER_ADMIN`).
-  - [ ] Sediakan fallback efisien `GET /api/v1/realtime/poll?since=<ISO_UTC>` (`authenticate`) yang mengembalikan daftar ID pesanan/notifikasi yang berubah sejak timestamp `since` untuk perangkat dengan sinyal seluler sangat lemah.
+  - [ ] Tambahkan package render QR (`qr_flutter`) & simpan gambar (`gal` / `saver_gallery`) + `image_picker`.
+  - [ ] Buat `QrisPaymentProvider` & `QrisPaymentScreen` (`MENUNGGU_BAYAR_QRIS`):
+    - Tampilkan **Hitung Mundur 15 Menit** tersinkron dengan `expires_at` server; jika habis, tampilkan status Kedaluwarsa dan arahkan ke detail pesanan (*Laporkan Masalah Pesanan* bila terlanjur transfer, `BR-03.2`).
+    - Tampilkan total bayar dalam teks besar; jika ada `kode_unik > 0`, tampilkan rincian *"Termasuk kode unik RpXX agar nominal tidak sama dengan pesanan lain"* (`BR-02.8`).
+    - **Mode `DINAMIS_KONVERSI`:** render QR dari `qris_dynamic_string` via `QrImageView`; tombol **Upload Bukti Bayar** bersifat opsional.
+    - **Mode `STATIS_MANUAL` (`BR-02.7`):** tampilkan gambar QRIS statis toko (fetch via header auth privat), teks peringatan besar agar mengetik nominal persis, tombol **Salin Nominal** (Clipboard + `AppSnackbar`), dan **wajib unggah foto bukti bayar** (`POST /api/v1/uploads` folder `payment_proofs`) sebelum tombol **Saya Sudah Bayar** aktif!
+    - Tombol **Simpan QRIS ke Galeri** (`FR-C-16`) + tombol **Saya Sudah Bayar** (`AppButton` anti double-submit -> `POST /orders/:id/payment-claim`).
 * **Guardrails:**
-  - Wajib lepas listener SSE di `req.on("close")` dan saat graceful shutdown agar tidak terjadi memory leak!
-  - Jangan kirim payload data sensitif (seperti `no_wa` penuh atau `qris_raw_string`) via stream SSE — cukup kirim `{ event, order_id, status, updated_at }`.
+  - Pastikan semua tombol aksi QRIS (`Simpan QRIS`, `Salin Nominal`, `Unggah Bukti`, `Saya Sudah Bayar`) memiliki area sentuh `>= 44x44px`.
 * **Acceptance Criteria:**
-  - Koneksi SSE menerima event `ORDER_UPDATED` secara real-time saat `realtimeService.emitToMerchant(...)` dipanggil, dan listener berkurang kembali ke `0` saat klien memutus koneksi.
+  - Pada `STATIS_MANUAL`, tombol *Saya Sudah Bayar* tetap nonaktif sebelum foto bukti bayar berhasil diunggah.
+  - Tombol *Salin Nominal* menyalin angka bulat total bayar ke clipboard dan memunculkan snackbar konfirmasi.
 
 ---
 
-### TAHAP 2: API Customer (Katalog, Profil/Keluhan/Banding, Checkout, & Order)
-
-#### BE-07: Modul `public` & `customers` — Katalog Terdekat, Pencarian, Profil, Keluhan, & Banding
-* **Dependensi:** `BE-02`, `BE-03`
-* **Target File:** `backend/src/modules/public/` (`catalog.schema.ts`, `catalog.repository.ts`, `catalog.service.ts`, `catalog.controller.ts`, `public.routes.ts`), `backend/src/modules/customers/`
-* **Referensi Aturan:** [docs/4.Aturan Backend.md](./docs/4.Aturan%20Backend.md) (§1, §2, §4), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-C-10`–`12`, `FR-C-40`, `FR-C-43`, `FR-C-23`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-01`, `BR-04.2`, `BR-05.11`, `BR-07.3`, `BR-08.E`, `BR-12`)
-* **Tujuan:** Menyediakan API pembacaan etalase menu terdekat (paginasi & anti-N+1) serta pengelolaan profil, pengajuan keluhan 7 hari, dan banding pelanggan.
+#### FE-07: Tab Pesanan Aktif, Riwayat Faktur, Keluhan 7 Hari, & Pengaturan Customer
+* **Dependensi:** `FE-03`, `FE-06`
+* **Target File:** `apps/customer_app/lib/features/orders/*`, `history/*`, `settings/*`
+* **Referensi Aturan:** [docs/5.Aturan Frontend.md](./docs/5.Aturan%20Frontend.md) (§1–§5), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-C-20`–`23`, `FR-C-30`, `FR-C-40`–`43`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-03`, `BR-05.4`, `BR-06.5`, `BR-08`)
+* **Tujuan:** Menyediakan pelacakan pesanan real-time, riwayat faktur lengkap, pelaporan kendala, serta manajemen akun & nomor WA pelanggan.
 * **Task Checklist:**
-  - [ ] **Katalog Publik (`public.routes.ts`):**
-    - `GET /api/v1/categories`: daftar kategori aktif terurut `urutan` (`is_active = true, deleted_at IS NULL`).
-    - `GET /api/v1/menus`: wajib query `lat`, `lng`, dukung `search`, `category_id`, `page`, `limit` (`<= 100`), `sort_by` (`distance` | `price`), `order`.
-      - Hanya tampilkan toko dengan `status_toko = 'AKTIF'` dan menu `is_active = true, deleted_at IS NULL`.
-      - Hitung jarak Haversine + `is_toko_buka` (`isMerchantOpenNow`), tandai `is_habis` (`!is_stok_unlimited && stok_harian === 0` per `BR-04.2`), dan flag `is_in_delivery_radius` (`jarak_km <= max_radius_km` per `BR-07.3`).
-      - Gunakan query batch/join (anti N+1!) untuk menyertakan `category` dan `thumbnail_url`.
-    - `GET /api/v1/menus/:id`: detail menu + daftar `menu_toppings` aktif + info ringkas toko (jarak, `is_toko_buka`, `ongkir_mode`, `qris_is_valid`).
-    - `GET /api/v1/merchants/:id`: profil publik toko + katalog menu (hanya jika `status_toko === 'AKTIF'`; **jangan** kirim `passwordHash`, `qrisRawString`, atau `qrisImageUrl`!).
-  - [ ] **Pelanggan (`customers.routes.ts`, `authenticate` + `authorizeRoles('CUSTOMER')`):**
-    - `GET /api/v1/customers/me` & `PATCH /api/v1/customers/me`: lihat status akun (`status_akun`, `cooldown_until`, `jumlah_order_selesai`, `jumlah_laporan_valid`) dan ubah `nama` / `email` (`FR-C-40`).
-    - `POST /api/v1/complaints` & `GET /api/v1/complaints`: buat keluhan pesanan (`order_complaints`) **hanya untuk pesanan milik sendiri dengan usia <= 7 hari (`BR-08.E`)**; dukung paginasi di `GET`.
-    - `POST /api/v1/appeals` & `GET /api/v1/appeals`: ajukan banding (`appeals`) bila akun `DIBLOKIR` (`BR-05.11`, catat `due_at = UTC_NOW + 3 hari kerja`).
+  - [ ] **Tab Pesanan (`OrdersActiveScreen` & `OrderDetailScreen`):**
+    - Subscribe ke `RealtimeClient` (SSE/polling) + FCM listener agar status (`MENUNGGU_KONFIRMASI` -> `DIPROSES` -> `DIANTAR`/`SIAP_DIAMBIL`) & timer estimasi toko (`BR-03.6`) ter-update otomatis tanpa harus keluar layar; dukung pull-to-refresh.
+    - Tampilkan rincian menu, topping, catatan, lokasi antar, metode bayar, tipe layanan, status, dan `refund_status` (bila ditolak/batal QRIS).
+    - Tombol **Batalkan Pesanan** (`ConfirmDialog`): hanya tampil/aktif saat `DRAFT_TIMER_30S`, `MENUNGGU_BAYAR_QRIS` (belum klaim bayar), atau `MENUNGGU_KONFIRMASI` (`COD`) (`BR-08.C.3`).
+    - Tombol **Pesanan Diterima** (`ConfirmDialog` -> `POST /orders/:id/complete`) saat status `DIANTAR` / `SIAP_DIAMBIL`.
+    - Tombol **Belum Terima Refund** (`POST /orders/:id/refund-dispute`) saat `refund_status == 'SUDAH_DIREFUND'` (`BR-08.D.6`).
+    - Tombol **Laporkan Masalah Pesanan** (hanya muncul untuk pesanan `<= 7 hari`, `BR-08.E`) -> modal pilih 4 kategori + pesan -> `POST /api/v1/customers/complaints`.
+  - [ ] **Tab Riwayat (`OrderHistoryScreen` & `InvoiceDetailScreen`):**
+    - Daftar faktur berpaginasi urut terbaru ke terlama (`StateView`), detail faktur lengkap, serta tombol **Pesan Ulang** (masukkan item tersedia kembali ke `CartProvider`).
+  - [ ] **Tab Pengaturan (`CustomerSettingsScreen`):**
+    - Banner status cooldown (`COOLDOWN` beserta sisa waktu berakhir, `BR-05.4`) atau jumlah peringatan laporan valid (`BR-05.10`).
+    - Form edit nama & email (`PATCH /customers/me`), ubah password (`POST /auth/change-password`), alur **Ganti Nomor WhatsApp** (`change-phone/request` + `change-phone/verify` OTP nomor baru, `BR-06.5`), atur pin alamat default, tombol Logout (`ConfirmDialog`).
 * **Guardrails:**
-  - Toko berstatus `MENUNGGU_VERIFIKASI`, `DITOLAK`, atau `DITANGGUHKAN` **dilarang keras** tampil di `/api/v1/menus` maupun `/api/v1/merchants/:id` (`404`).
-  - Tidak ada query database di dalam `for`/`map`.
+  - **Jangan** membuat form Rating atau Ulasan (Out-of-Scope v1, `PRD` §8).
 * **Acceptance Criteria:**
-  - `GET /api/v1/menus?lat=-0.69&lng=100.95&limit=10&page=1` mengembalikan data berpaginasi lengkap dengan `meta`, `jarak_km`, `is_habis`, dan `is_toko_buka` dalam <= 3 query SQL total.
-  - Keluhan atas pesanan yang sudah > 7 hari ditolak `422`.
+  - Pada status `DIPROSES`, tombol Batalkan Pesanan tidak tampil dan pelanggan diarahkan ke WhatsApp toko / Laporkan Masalah.
+  - Seluruh layar menangani 4 UI states dan aman dari keyboard/SafeArea.
 
 ---
 
-#### BE-08: Modul `orders` (Customer Part 1) — Preview Keranjang, Checkout `Idempotency-Key`, & Klaim Bayar QRIS
-* **Dependensi:** `BE-02`, `BE-03`, `BE-04`, `BE-05`, `BE-06`
-* **Target File:** `backend/src/modules/orders/` (`order.schema.ts`, `order.service.ts`, `order.controller.ts`, `order.routes.ts`)
-* **Referensi Aturan:** [docs/4.Aturan Backend.md](./docs/4.Aturan%20Backend.md) (§1, §3, §5 Idempotency), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-C-13`–`16`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-01`, `BR-02`, `BR-03`, `BR-07`)
-* **Tujuan:** Memvalidasi keranjang dan memproses checkout (`COD`/`QRIS`, `DELIVERY`/`PICKUP`) secara aman di server, anti-duplikasi, dan non-blocking.
+### TAHAP 2: Aplikasi Mobile Toko / UMKM (`apps/merchant_app` — Flutter)
+
+#### FE-08: Refactor `merchant_app`, Auth Toko, Status Verifikasi, & Notifikasi Suara FCM
+* **Dependensi:** `FE-02`
+* **Target File:** `apps/merchant_app/lib/app/*`, `apps/merchant_app/lib/features/auth/*`
+* **Referensi Aturan:** [docs/5.Aturan Frontend.md](./docs/5.Aturan%20Frontend.md) (§1–§5), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-M-01`–`04`, `FR-M-21`, §7 Kegunaan), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-06.8`, `BR-11`)
+* **Tujuan:** Membangun fondasi modular aplikasi Merchant lengkap dengan onboarding lokasi GPS toko, verifikasi OTP, gerbang status toko, serta notifikasi pesanan masuk bersuara nyaring.
 * **Task Checklist:**
-  - [ ] `POST /api/v1/orders/preview` (`authenticate`, `authorizeRoles('CUSTOMER')`, `requireVerifiedAccount`, `requireActiveCustomer`):
-    - Terima `merchant_id`, `tipe_layanan`, `lat_kirim?`, `lng_kirim?`, `items[]` (`menu_id`, `qty`, `topping_ids[]`).
-    - Kembalikan kalkulasi server: `subtotal`, `jarak_km`, `ongkir`, `total_sebelum_kode_unik`, `is_cod_allowed` (`< cod_max_total`), `qris_available`, `qris_mode`, serta daftar peringatan perubahan harga/stok jika ada (`BR-07.2`).
-  - [ ] `POST /api/v1/orders` (`authenticate`, `authorizeRoles('CUSTOMER')`, `requireVerifiedAccount`, `requireActiveCustomer`):
-    - Baca header wajib **`Idempotency-Key`** (`400` jika kosong/tidak valid) -> delegasikan ke `createOrderTransaction` (`orderCreate.repository.ts`).
-    - Pastikan `orderCreate.repository.ts` juga memvalidasi **`isMerchantOpenNow(merchant)` (`BR-03.3`, `BR-09.2`)**, panjang `catatan <= 200` (`BR-07.4`), serta membaca `cod_cancel_timer_seconds` / `qris_payment_expiry_minutes` dari `system_settings`!
-    - Jika `metode_bayar === 'QRIS'` dan `merchant.qrisMode === 'DINAMIS_KONVERSI'`, panggil `qrisService.generateNominalQris(merchant.qrisRawString, totalBayar)` dan simpan ke `orders.qrisDynamicString`!
-    - *Catatan:* Untuk `COD` (`DRAFT_TIMER_30S`), jangan kirim notifikasi ke toko dulu — notifikasi ke toko dikirim setelah 30 detik berlalu oleh cron job saat status berpindah ke `MENUNGGU_KONFIRMASI`!
-  - [ ] `POST /api/v1/orders/:id/payment-claim` (`authenticate`, `authorizeRoles('CUSTOMER')`):
-    - Validasi `status === 'MENUNGGU_BAYAR_QRIS'` dan `expiresAt > UTC_NOW`.
-    - Jika `merchant.qrisMode === 'STATIS_MANUAL'`, **wajib** menyertakan `bukti_bayar_url` (`BR-02.7`, `422` jika kosong).
-    - Dalam transaksi: update `status = 'MENUNGGU_KONFIRMASI'`, `paidClaimedAt = UTC_NOW`, `buktiBayarUrl`, `expiresAt = UTC_NOW + merchant_response_timeout_minutes` (10 menit), catat `order_status_logs`.
-    - **Setelah commit:** picu `notificationService.notifyMerchantNewOrder(...)` + `realtimeService.emitToMerchant(...)` secara non-blocking!
+  - [ ] Hapus prototipe monolitik dari `apps/merchant_app/lib/main.dart`; atur `GoRouter` dengan 4 tab navbar: **Beranda · Pesanan · Kelola Menu · Pengaturan**, ditambah `MultiProvider`.
+  - [ ] Buat `MerchantAuthProvider` & Screens:
+    - Register Toko (`actor_type: 'MERCHANT'`): input nama toko, alamat + pin GPS **OpenStreetMap** (`flutter_map`), no WA, email, password, centang wajib S&K & Kebijakan Privasi (`BR-12.1`).
+    - Verifikasi OTP WA (`REGISTER_MERCHANT`), Login (`actor_type: 'MERCHANT'`), Lupa Password via OTP.
+    - **Status Banner / Gerbang `statusToko` (`BR-06.8`):** jika `MENUNGGU_VERIFIKASI`, izinkan Merchant membuka tab *Kelola Menu* dan *Pengaturan* untuk persiapan etalase, sambil menampilkan banner jelas dan mengunci penerimaan order; jika `DITOLAK`/`DITANGGUHKAN`, tampilkan `alasan_status_toko`.
+  - [ ] Setup `firebase_messaging` + `flutter_local_notifications`:
+    - Buat Android Notification Channel berprioritas tinggi (`joufood_new_order_alarm`, `Importance.max`, sound custom mengikuti volume perangkat) agar tetap berbunyi saat aplikasi di background/tertutup (`FR-M-21`, `BR-11`).
+    - Deep-link saat notifikasi diklik langsung membuka detail pesanan masuk sehingga aksi terima maksimal **2 ketukan** (`PRD` §7).
+    - Sertakan banner/panduan ringkas pengaturan penghemat baterai Android agar notifikasi tidak diblokir OS (`PRD` §9).
 * **Guardrails:**
-  - Request `POST /api/v1/orders` tanpa header `Idempotency-Key` atau dengan payload harga buatan klien harus ditolak (`400`/`422`).
-  - Saat `payment-claim` sudah lewat `15 menit`, tolak dan arahkan pelanggan memakai fitur keluhan pesanan (`BR-03.2`).
+  - Pastikan semua tombol memiliki tinggi/area sentuh `>= 44x44px` agar mudah ditekan saat kasir/penjual sibuk di dapur.
 * **Acceptance Criteria:**
-  - Checkout `QRIS` pada toko `DINAMIS_KONVERSI` menghasilkan `qris_dynamic_string` dengan nominal `total_bayar` (termasuk `kode_unik` jika bentrok nominal).
-  - Mengirim 2x `POST /api/v1/orders` dengan `Idempotency-Key` yang sama mengembalikan order yang sama tanpa duplikasi.
-  - Response time endpoint checkout tidak tertahan oleh pemanggilan FCM.
+  - Toko berstatus `MENUNGGU_VERIFIKASI` tetap dapat mengakses tab *Kelola Menu* untuk mengisi menu awal, namun tab *Pesanan* menampilkan status menunggu verifikasi admin.
 
 ---
 
-#### BE-09: Modul `orders` (Customer Part 2) — Daftar/Riwayat, Detail, Batal, Selesai, & Sengketa Refund
-* **Dependensi:** `BE-08`
-* **Target File:** `backend/src/modules/orders/order.schema.ts`, `order.service.ts`, `order.controller.ts`, `order.routes.ts`
-* **Referensi Aturan:** [docs/4.Aturan Backend.md](./docs/4.Aturan%20Backend.md) (§2, §4), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-C-20`–`23`, `FR-C-30`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-03`, `BR-05.4`, `BR-08.C`, `BR-08.D`, `BR-08.F`)
-* **Tujuan:** Melengkapi seluruh endpoint operasional pesanan untuk Pelanggan dengan paginasi rapi dan penegakan aturan status.
+#### FE-09: Beranda Laporan Toko & Tab Kelola Menu + Stok (`Optimistic UI`)
+* **Dependensi:** `FE-08`
+* **Target File:** `apps/merchant_app/lib/features/reports/*`, `apps/merchant_app/lib/features/menus/*`
+* **Referensi Aturan:** [docs/5.Aturan Frontend.md](./docs/5.Aturan%20Frontend.md) (§1–§4), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-M-10`, `FR-M-30`, `FR-M-31`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-04`, `BR-09.4`)
+* **Tujuan:** Menyediakan rekap omzet otomatis (Tunai vs QRIS, ongkir terpisah) dan manajemen menu/stok yang instan dipakai saat sibuk.
 * **Task Checklist:**
-  - [ ] `GET /api/v1/orders` (`CUSTOMER`): filter `bucket` (`active` | `history`), `status`, paginasi (`page`, `limit <= 100`), urut `created_at DESC` (`US-C-10`). Eager load `merchant` (nama, alamat, `no_wa` toko hanya jika aktif) dan ringkasan `items` tanpa N+1.
-  - [ ] `GET /api/v1/orders/:id` (`CUSTOMER`): cek ownership `order.userId === req.auth.id` (`403` jika bukan milik sendiri), kembalikan detail item + toppings, timeline `order_status_logs`, estimasi waktu (`processedAt + estimasiMenit`), `qris_dynamic_string` (atau akses QRIS toko bila `STATIS_MANUAL`), dan `refund_status`.
-  - [ ] `POST /api/v1/orders/:id/cancel` (`CUSTOMER`): delegasikan ke `customerCancelOrderTransaction` (hanya `DRAFT_TIMER_30S`, `MENUNGGU_BAYAR_QRIS` belum klaim bayar, atau `MENUNGGU_KONFIRMASI` `COD`); kirim notifikasi ke toko jika sebelumnya sudah masuk `MENUNGGU_KONFIRMASI`.
-  - [ ] `POST /api/v1/orders/:id/complete` (`CUSTOMER`): tombol *Pesanan Diterima* — validasi status `DIANTAR` atau `SIAP_DIAMBIL`, panggil `completeOrFailOrderTransaction(id, 'SELESAI')`, picu `realtimeService` & `notificationService` ke toko.
-  - [ ] `POST /api/v1/orders/:id/refund-dispute` (`CUSTOMER`): jika `refundStatus === 'SUDAH_DIREFUND'` dan pelanggan belum menerima dana (`BR-08.D.6`), catat `refundDisputedAt = UTC_NOW` agar muncul di antrean Admin.
+  - [ ] **Tab Beranda (`MerchantReportsScreen` & `MerchantReportsProvider`):**
+    - Filter periode: **Harian**, **Mingguan**, **Bulanan** (WIB).
+    - Kartu ringkasan: total **Penjualan Menu** (`Rp`), total **Ongkir** terpisah (`BR-09.4`), total pesanan `SELESAI`, serta pemecahan **Tunai (COD) vs QRIS** + grafik tren sederhana (misal `fl_chart` atau custom lightweight bar chart).
+    - Tangani 4 UI states via `StateView`.
+  - [ ] **Tab Kelola Menu (`MerchantMenusScreen`, `MenuFormScreen`, & `MerchantMenuProvider`):**
+    - Daftar menu berpaginasi + search bar `Debouncer(350ms)`.
+    - **Optimistic UI** untuk toggle cepat `is_active` (`Switch` aktif/nonaktif menu) dan stepper/dialog cepat ubah `stok_harian` / `is_stok_unlimited` (`PATCH /merchants/me/menus/:id/stock`): ubah UI instan, lalu rollback + tampilkan `AppSnackbar` error jika request gagal!
+    - Form Tambah/Edit Menu (`SafeArea` + validasi real-time): pilih/ambil foto (upload ke `/uploads` folder `menus`), nama, kategori dropdown, harga (integer Rupiah), deskripsi opsional, pilihan stok **Harian (angka)** vs **Selalu Tersedia**, serta sub-list CRUD **Topping & Harga Tambahan**.
+    - Tombol hapus menu memakai `ConfirmDialog`.
 * **Guardrails:**
-  - **Dilarang** mengizinkan customer meng-cancel order berstatus `DIPROSES` atau QRIS yang sudah `paidClaimedAt != null` (`BR-08.C.3` -> kembalikan `422` instruksikan hubungi toko/lapor keluhan).
+  - Optimistic UI toggle wajib menyimpan nilai lama dan mengembalikannya jika API gagal.
 * **Acceptance Criteria:**
-  - Customer A mengakses `GET /api/v1/orders/:id` milik Customer B mengembalikan `403`.
-  - Pembatalan ke-3 di hari WIB yang sama langsung mengubah `status_akun` ke `COOLDOWN`.
+  - Toggle aktif menu berubah seketika saat diketuk dan otomatis kembali ke posisi semula jika jaringan dimatikan (plus snackbar gagal).
+  - Laporan menampilkan penjualan menu terpisah dari ongkir untuk Tunai vs QRIS.
 
 ---
 
-### TAHAP 3: API Merchant (Pengaturan Toko, Menu/Stok, Pesanan Toko, Laporan, & Fraud)
-
-#### BE-10: Modul `merchant` — Profil Toko, Jam Otomatis, Ongkir, QRIS, & Laporan Penjualan
-* **Dependensi:** `BE-02`, `BE-03`, `BE-04`
-* **Target File:** `backend/src/modules/merchant/` (`merchant.schema.ts`, `merchant.repository.ts`, `merchant.service.ts`, `merchant.controller.ts`, `merchant.routes.ts`)
-* **Referensi Aturan:** [docs/4.Aturan Backend.md](./docs/4.Aturan%20Backend.md) (§1, §2, §3), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-M-10`, `FR-M-40`–`44`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-01.4`, `BR-02.B`, `BR-09`, `BR-12.5`)
-* **Tujuan:** Memungkinkan Toko mengatur jam operasional, radius 10–15 km, skema ongkir tanpa celah, QRIS statis tervalidasi, serta melihat laporan omzet Tunai vs QRIS.
+#### FE-10: Tab Pesanan Toko, Peringatan Merah QRIS, Badge Reputasi, Refund, & Fraud Report
+* **Dependensi:** `FE-08`, `FE-09`
+* **Target File:** `apps/merchant_app/lib/features/orders/*`
+* **Referensi Aturan:** [docs/5.Aturan Frontend.md](./docs/5.Aturan%20Frontend.md) (§1–§5), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-M-20`–`27`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-02.E`, `BR-05.5`–`7`, `BR-08`, `BR-12.3`)
+* **Tujuan:** Menyediakan layar pemrosesan pesanan harian yang aman dari salah konfirmasi QRIS, dilengkapi badge reputasi pelanggan dan alur refund/fraud.
 * **Task Checklist:**
-  - [ ] Semua route `/api/v1/merchants/me*` menggunakan `authenticate`, `authorizeRoles('MERCHANT')`, `requireVerifiedAccount`.
-  - [ ] `GET /api/v1/merchants/me` & `PATCH /api/v1/merchants/me`: lihat/update profil toko (`nama_toko`, `alamat`, `lat`, `lng`), tanpa `passwordHash`/`qrisRawString` mentah.
-  - [ ] `PATCH /api/v1/merchants/me/availability`: atur `is_open_manual`, `auto_schedule_enabled`, `jam_buka` (`HH:MM`), `jam_tutup` (`HH:MM`) — validasi format waktu ketat (`FR-M-40`, `FR-M-41`).
-  - [ ] `PUT /api/v1/merchants/me/shipping-rates` (`requireActiveMerchant` atau boleh saat onboarding): atur `max_radius_km` (`10..15`), `ongkir_mode` (`GRATIS_ONGKIR` | `RENTANG_JARAK` | `KELIPATAN_5KM`), `tarif_kelipatan`, dan `ranges[]`. Untuk `RENTANG_JARAK`, delegasikan ke `replaceShippingRanges` agar menolak celah atau overlap (`BR-01.4`).
-  - [ ] `PUT /api/v1/merchants/me/qris` & `DELETE /api/v1/merchants/me/qris`:
-    - Saat `PUT`: terima file gambar QRIS (`multer` memoryStorage) atau path privat, jalankan `qrisService.decodeQrFromImageBuffer` + `qrisService.validateStaticQris` (wajib tag `00=01`, `01=11`, CRC16 valid), simpan file ke `uploads/private/qris/`, simpan `qrisImageUrl`, `qrisRawString`, dan set `qrisIsValid = true`.
-    - Saat `DELETE`: kosongkan `qrisImageUrl`, `qrisRawString`, `qrisIsValid = false`.
-  - [ ] `GET /api/v1/merchants/me/reports/sales`: query `period` (`daily` | `weekly` | `monthly`), `start_date` & `end_date` (`YYYY-MM-DD` WIB). Konversi batas tanggal WIB ke rentang UTC di Service lalu panggil `reportQuery.repository.ts` -> kembalikan omzet menu terpisah dari ongkir, breakdown `COD` vs `QRIS`, dan data grafik tren (`FR-M-10`, `BR-09.4`).
+  - [ ] **Tab Pesanan (`MerchantOrdersScreen` & `MerchantOrdersProvider`):**
+    - 5 filter status (`FR-M-20`): *Perlu Konfirmasi*, *Diproses*, *Diantar/Siap Ambil*, *Selesai*, *Ditolak/Batal*.
+    - Terhubung ke `RealtimeClient` & FCM sehingga pesanan baru langsung muncul di atas + badge counter tab.
+  - [ ] **Detail Pesanan Toko (`MerchantOrderDetailScreen`):**
+    - Tampilkan **Badge Reputasi Anonim (`FR-M-22`, `BR-05.6`)**: `[Pengguna Baru]`, `[N Order Selesai]`, atau **`⚠️ [N Gagal Ambil/Bayar]`** (tanpa membocorkan identitas toko pelapor lain).
+    - Tampilkan alamat + pin peta pelanggan (link buka peta) dan tombol pintas **Chat WhatsApp** (`url_launcher` ke `wa.me`) **hanya** untuk pesanan berjalan; setelah final tampilkan nomor tersamarkan dari server (`0812****789`, `BR-12.3`) dan sembunyikan tombol WA!
+    - **Alur Aksi per Status (`FR-M-24`, `FR-M-25`):**
+      - `MENUNGGU_KONFIRMASI` (**COD**): tombol **Terima** (pilih estimasi `15/30/45/60` menit -> `accept`) & **Tolak** (modal wajib pilih alasan `BR-08.2` + `ConfirmDialog`).
+      - `MENUNGGU_KONFIRMASI` (**QRIS**): tampilkan foto bukti bayar privat (bila ada, via `AppNetworkImage` berheader auth), tampilkan **Kotak Peringatan Merah Wajib (`BR-02.12`)** tanpa opsi sembunyikan: *"Jangan tekan 'Konfirmasi Lunas & Terima' sebelum dana benar-benar masuk di aplikasi GoPay Merchant / mutasi rekening Anda."*, lalu tombol **Konfirmasi Lunas & Terima** (`confirm-qris`) atau **Tolak** (*Dana belum masuk / nominal tidak sesuai*).
+      - `DIPROSES`: tombol **Tandai Diantar** / **Tandai Siap Diambil**, serta tombol **Batalkan Darurat** (modal wajib alasan + `ConfirmDialog`).
+      - `DIANTAR` / `SIAP_DIAMBIL`: tombol **Tandai Selesai** atau **Tandai Gagal Diambil** (`ConfirmDialog` penjelasan status final & stok tidak kembali).
+    - Tombol **Laporkan Pelanggan Iseng** (`FR-M-26`): aktif pada status final `<= 24 jam`, modal pilih 4 alasan + catatan wajib (`BR-05.7`).
+  - [ ] **Daftar Refund Tertunda (`MerchantRefundsScreen`, `FR-M-27`):**
+    - Tampilkan pesanan berstatus `MENUNGGU_REFUND` + batas waktu 24 jam, tombol **Dana Sudah Dikembalikan** (dengan modal opsional unggah bukti transfer ke `/uploads` folder `refund_proofs`).
 * **Guardrails:**
-  - Perubahan radius, ongkir, atau penghapusan QRIS **tidak boleh** mengubah data pesanan yang sudah terbuat (`BR-09.3`).
+  - Kotak peringatan merah QRIS **tidak boleh** memiliki checkbox *"Jangan tampilkan lagi"* (`BR-02.12`).
 * **Acceptance Criteria:**
-  - Upload QRIS dinamis (`tag 01=12`) atau gambar non-QR ditolak `422` dengan pesan jelas.
-  - Simpan `RENTANG_JARAK` dengan celah jarak ditolak `422`.
-  - Laporan penjualan harian WIB hanya menjumlahkan pesanan `SELESAI` dan memisahkan `total_menu` vs `total_ongkir`.
+  - Pesanan QRIS `MENUNGGU_KONFIRMASI` selalu menampilkan peringatan merah sebelum tombol konfirmasi lunas.
+  - Pada pesanan `SELESAI`, tombol Chat WhatsApp tidak tampil dan nomor pelanggan muncul dalam bentuk tersamarkan.
 
 ---
 
-#### BE-11: Modul `menus` — CRUD Menu, Topping, & Manajemen Stok Harian
-* **Dependensi:** `BE-10`
-* **Target File:** `backend/src/modules/merchant/` atau `backend/src/modules/menus/` (`menu.schema.ts`, `menu.repository.ts`, `menu.service.ts`, `menu.controller.ts`, `menu.routes.ts`)
-* **Referensi Aturan:** [docs/4.Aturan Backend.md](./docs/4.Aturan%20Backend.md) (§1, §2, §4), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-M-30`, `FR-M-31`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-04`)
-* **Tujuan:** Menyediakan CRUD etalase menu, topping tambahan, dan pengelolaan stok harian/unlimited bagi toko.
+#### FE-11: Tab Pengaturan Toko — Buka/Tutup, Jadwal, Radius/Ongkir, & QRIS Statis
+* **Dependensi:** `FE-08`
+* **Target File:** `apps/merchant_app/lib/features/settings/*`
+* **Referensi Aturan:** [docs/5.Aturan Frontend.md](./docs/5.Aturan%20Frontend.md) (§1–§4), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-M-40`–`44`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-01`, `BR-02.B`, `BR-09`)
+* **Tujuan:** Memungkinkan Toko mengelola status buka/tutup, jam otomatis, skema ongkir tanpa celah, dan foto QRIS statis.
 * **Task Checklist:**
-  - [ ] `GET /api/v1/merchants/me/menus`: daftar menu milik toko sendiri (paginasi `limit <= 100`, filter `category_id`, `is_active`, `search`, eager load `category` & `toppings`).
-  - [ ] `POST /api/v1/merchants/me/menus` & `PUT /api/v1/merchants/me/menus/:id`: buat/ubah menu (`nama`, `category_id`, `harga` integer >= 0, `deskripsi?`, `foto_url?`, `is_stok_unlimited`, `stok_awal`, `stok_harian`, `is_active`, beserta `toppings[]`) dalam transaksi ACID.
-  - [ ] `PATCH /api/v1/merchants/me/menus/:id/stock`: endpoint cepat ubah `stok_harian`, `stok_awal`, `is_stok_unlimited`, dan toggle `is_active` (`BR-04.1`).
-  - [ ] `DELETE /api/v1/merchants/me/menus/:id`: **Soft Delete** (`deletedAt = UTC_NOW`), pastikan `menu.merchantId === req.auth.id` (`403` jika bukan milik toko sendiri).
-  - [ ] Endpoint topping terpisah bila dibutuhkan (`POST/PATCH/DELETE /api/v1/merchants/me/menus/:menuId/toppings/:id`, soft delete).
+  - [ ] Toggle manual **Buka / Tutup Toko** (`Optimistic UI` + rollback) serta toggle **Jadwal Operasional Otomatis** (`jam_buka` & `jam_tutup` via TimePicker, mendukung jam tutup lewat tengah malam `BR-09.1`).
+  - [ ] Layar **Pengaturan Radius & Ongkir (`FR-M-42`, `BR-01.4`)**:
+    - Slider/pilihan `max_radius_km` (`10`–`15` km).
+    - Pilihan mode: `GRATIS_ONGKIR`, `RENTANG_JARAK` (editor baris `min_km`–`max_km` + `tarif_ongkir` dengan validasi real-time di UI jika ada celah/overlap sebelum disubmit!), atau `KELIPATAN_5KM` (input tarif per 5 km).
+  - [ ] Layar **QRIS Toko (`FR-M-43`)**:
+    - Tampilkan preview gambar QRIS statis milik toko (dimuat dari endpoint privat memakai header auth!), badge `qris_mode` (`DINAMIS_KONVERSI` / `STATIS_MANUAL`), tombol **Unggah / Ganti QRIS** (`PUT /merchants/me/qris` — tampilkan pesan error spesifik bila QR dinamis/rusak), dan **Hapus QRIS** (`ConfirmDialog`).
+  - [ ] Layar Profil Toko (`nama_toko`, `alamat` + pin GPS, ganti nomor WA via OTP ulang, ubah password, Logout).
 * **Guardrails:**
-  - Boleh melengkapi menu meski toko masih `MENUNGGU_VERIFIKASI` (`BR-06.8`), namun tetap wajib cek `menu.merchantId === req.auth.id` di setiap aksi.
+  - Validator UI pada `RENTANG_JARAK` wajib memblokir submit jika rentang akhir tidak sama dengan `max_radius_km` atau ada celah antar baris.
 * **Acceptance Criteria:**
-  - Merchant A tidak bisa mengubah/menghapus menu milik Merchant B (`403`/`404`).
-  - Delete menu tidak menghapus baris secara fisik (`deleted_at` terisi) sehingga snapshot order lama tetap aman.
+  - Menginput rentang `0–2 km` lalu `3–10 km` memunculkan pesan validasi langsung sebelum menekan Simpan.
+  - Mengunggah gambar non-QRIS menampilkan pesan error yang mudah dipahami pengguna.
 
 ---
 
-#### BE-12: Modul `orders` (Merchant) — Antrean Pesanan, State Machine Toko, Refund, & Fraud Report
-* **Dependensi:** `BE-08`, `BE-10`
-* **Target File:** `backend/src/modules/merchant/merchantOrders.*.ts`, `backend/src/modules/fraud/` (atau di `orders/`)
-* **Referensi Aturan:** [docs/4.Aturan Backend.md](./docs/4.Aturan%20Backend.md) (§1–§4), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-M-20`–`27`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-02.E`, `BR-04.3`, `BR-05.6`–`7`, `BR-08`, `BR-12.3`)
-* **Tujuan:** Menyediakan seluruh aksi pengelolaan pesanan dari sisi Toko secara aman dari race condition stok dan patuh pada privasi UU PDP.
+### TAHAP 3: Website Admin Platform (`apps/admin_web` — React.js + TypeScript + Tailwind CSS)
+
+#### FE-12: Migrasi `apps/admin_web` ke React.js, Tailwind Design Tokens, Semantic Shell, & Cookie Auth
+* **Dependensi:** Tidak bergantung pada Flutter apps (bisa dikerjakan paralel setelah API Auth & Admin siap)
+* **Target File:** `apps/admin_web/` (gantikan prototipe Flutter Web lama dengan proyek Vite + React + TypeScript + Tailwind CSS)
+* **Referensi Aturan:** [docs/5.Aturan Frontend.md](./docs/5.Aturan%20Frontend.md) (§1–§5), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (§1 `React.js(website)`, `FR-A-01`, `FR-A-02`)
+* **Tujuan:** Menyelaraskan teknologi Admin Web dengan ketetapan `PRD JouFood.md` (`React.js`), membangun Design Tokens Tailwind, Axios `HttpOnly` cookie client, Semantic HTML layout responsif, dan Dashboard Overview.
 * **Task Checklist:**
-  - [ ] `GET /api/v1/merchants/me/orders` (`MERCHANT`, `requireActiveMerchant`): filter tab (`MENUNGGU_KONFIRMASI`, `DIPROSES`, `DIANTAR_SIAP_DIAMBIL`, `SELESAI`, `DITOLAK_BATAL`), paginasi `limit <= 100`, eager load `items` + `toppings` + proyeksi reputasi `user` (anti N+1!).
-  - [ ] `GET /api/v1/merchants/me/orders/:id`:
-    - Panggil `getOrderCustomerProjection` (`BR-12.3` UU PDP): samarkan `no_wa` jika status sudah final (`SELESAI`/`DITOLAK`/`DIBATALKAN`/`GAGAL_DIAMBIL`); tampilkan utuh hanya saat berjalan.
-    - Kembalikan badge reputasi terkomputasi (`NEW_USER` jika 0 selesai & 0 laporan valid; atau `jumlah_order_selesai` + `jumlah_laporan_valid` tanpa identitas laporan lain per `BR-05.6`).
-  - [ ] Endpoint transisi status Toko (semua pakai `requireActiveMerchant` + validasi kepemilikan `merchantId === req.auth.id` + picu `notificationService` & `realtimeService` **pasca commit**):
-    - `POST /api/v1/merchants/me/orders/:id/accept` (khusus `COD`): input `{ estimasi_menit }`, panggil `acceptOrderTransaction` (locking stok `FOR UPDATE`).
-    - `POST /api/v1/merchants/me/orders/:id/confirm-qris` (khusus `QRIS` yang `paidClaimedAt != null`): input `{ estimasi_menit, confirmed_mutation: true }`, panggil `acceptOrderTransaction` (`BR-02.E.11`–`12`).
-    - `POST /api/v1/merchants/me/orders/:id/reject`: input `{ alasan, dana_qris_masuk?: boolean }` (alasan wajib sesuai `BR-08.B`!). Update ke `DITOLAK`, set `finalizedAt`, dan jika `QRIS` sudah klaim bayar, set `refundStatus` (`MENUNGGU_REFUND` + `refundDeadlineAt = +24h` atau `TIDAK_ADA_DANA` per `BR-08.D.5`).
-    - `POST /api/v1/merchants/me/orders/:id/dispatch-or-ready`: `DIPROSES` -> `DIANTAR` (jika `DELIVERY`) atau `SIAP_DIAMBIL` (jika `PICKUP`), set `dispatchedOrReadyAt = UTC_NOW`, `expiresAt = UTC_NOW + auto_complete_hours` (`3 jam`).
-    - `POST /api/v1/merchants/me/orders/:id/complete`: `DIANTAR`/`SIAP_DIAMBIL` -> `SELESAI` via `completeOrFailOrderTransaction`.
-    - `POST /api/v1/merchants/me/orders/:id/fail-pickup`: `DIANTAR`/`SIAP_DIAMBIL` -> `GAGAL_DIAMBIL` via `completeOrFailOrderTransaction` (stok tidak kembali, membuka hak lapor `BR-08.F.10`).
-    - `POST /api/v1/merchants/me/orders/:id/emergency-cancel`: `DIPROSES` -> `DIBATALKAN` (alasan wajib) via `emergencyCancelProcessingOrderTransaction` (kembalikan stok + set refund jika QRIS).
-  - [ ] Endpoint Refund Toko (`FR-M-27`):
-    - `GET /api/v1/merchants/me/refunds`: daftar pesanan berstatus `MENUNGGU_REFUND` / `SUDAH_DIREFUND` (berpaginasi).
-    - `POST /api/v1/merchants/me/orders/:id/refund-confirm`: input `{ refund_proof_url? }`, panggil `confirmRefundTransaction` + kirim notif ke pelanggan (`BR-08.D.6`).
-  - [ ] Endpoint Lapor Pelanggan Iseng (`FR-M-26`, `BR-05.7`):
-    - `POST /api/v1/fraud-reports` (`MERCHANT`): input `{ order_id, alasan, catatan }`, panggil `createFraudReportTransaction` (maks 1 per order, dalam 24 jam pasca `finalizedAt`).
+  - [ ] Arsipkan/hapus file prototipe Flutter Web lama di `apps/admin_web/` dan inisialisasi proyek **Vite + React + TypeScript (`strict: true`) + Tailwind CSS + React Router + Axios + Lucide React**.
+  - [ ] Konfigurasi `tailwind.config.ts` dengan **Design Tokens** (warna brand/semantic, skala tipografi, spasi kelipatan `4px`).
+  - [ ] Buat `src/services/apiClient.ts` (Axios instance terpusat):
+    - `withCredentials: true`, header `X-Client-Type: web`.
+    - Simpan `access_token` **hanya di memori JS** (dilarang `localStorage`/`sessionStorage`!).
+    - Response interceptor `401`: antrekan request paralel selama 1 panggilan `POST /api/v1/auth/refresh` (cookie `HttpOnly` otomatis terkirim) berjalan; bila gagal, bersihkan sesi dan redirect ke `/login`.
+  - [ ] Buat komponen atomik & aksesibel (`src/components/`):
+    - `<Button>` (variants, `isLoading` disabled spinner anti double-submit), `<InputField>` (selalu punya `<label htmlFor>` + pesan error real-time di bawahnya), `<SelectField>`, `<ConfirmModal>` (navigasi keyboard + tutup via `Esc`), `<DataTable>` (responsif + pagination server-side), `<StateBoundary>` (**4 UI states wajib**: skeleton, empty + CTA, error + *"Coba Lagi"*, children), `<ToastContainer>`.
+  - [ ] Buat `<AdminLayout>` dengan **Semantic HTML** (`<header>`, `<nav>`, `<main>`): sidebar permanen di desktop (`>= 1024px`), drawer toggle di tablet/mobile (`< 1024px`), dapat dioperasikan via keyboard, tanpa horizontal overflow.
+  - [ ] Buat `LoginPage` (`actor_type: 'ADMIN'`, validasi real-time) + `DashboardPage` (`GET /api/v1/admin/dashboard`: kartu metrik `toko_aktif`, `toko_menunggu_verifikasi`, `pelanggan_terverifikasi`, antrean `fraud_menunggu`, `banding_menunggu`, `keluhan_baru`, `refund_terlambat_24h` dengan tombol pintas ke masing-masing halaman).
 * **Guardrails:**
-  - Toko `MENUNGGU_VERIFIKASI` atau `DITANGGUHKAN` **tidak boleh** memproses/menerima pesanan (`requireActiveMerchant`).
-  - Endpoint `confirm-qris` wajib menolak pesanan `COD` atau pesanan `QRIS` yang belum `paidClaimedAt != null`.
+  - **Dilarang** memakai `any` di TypeScript, hex warna `#...` langsung di class Tailwind (`bg-[#...]`) atau inline style, maupun `<div onClick>` sebagai tombol (wajib `<button>`).
+  - **Dilarang** menyimpan `access_token` di `localStorage` atau `sessionStorage`.
 * **Acceptance Criteria:**
-  - Jika stok menu tinggal 1 lalu 2 toko/request mencoba menerima 2 order berbeda bersamaan, hanya 1 yang `DIPROSES`; yang kedua mendapat error `422`/`409` stok tidak cukup.
-  - Pada order `SELESAI`, `GET /api/v1/merchants/me/orders/:id` menyamarkan `no_wa` pelanggan (`0812****789`).
+  - `tsc --noEmit` & `npm run build` di `apps/admin_web` lulus tanpa error.
+  - Di layar `375px`, `768px`, dan `1366px`, tidak ada horizontal overflow (`scrollWidth <= clientWidth`).
+  - Seluruh elemen form dan navigasi dapat dijangkau lewat tombol `Tab`, `Enter`, dan `Esc`.
 
 ---
 
-### TAHAP 4: API Admin Platform, Scheduler Cron, & Verifikasi Akhir
-
-#### BE-13: Modul `admin` — Verifikasi Toko, Moderasi, Refund, Settings, & Audit Log
-* **Dependensi:** `BE-09`, `BE-10`, `BE-12`
-* **Target File:** `backend/src/modules/admin/` (`admin.schema.ts`, `admin.repository.ts`, `admin.service.ts`, `admin.controller.ts`, `admin.routes.ts`)
-* **Referensi Aturan:** [docs/4.Aturan Backend.md](./docs/4.Aturan%20Backend.md) (§1–§4), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-A-01`–`10`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-05.8`–`12`, `BR-08.D.7`, `BR-10`)
-* **Tujuan:** Menyediakan API dashboard dan moderasi Admin lengkap dengan pencatatan `audit_logs` di setiap perubahan status/parameter.
+#### FE-13: Admin Web — Verifikasi Toko, Daftar Pelanggan, Moderasi Laporan Fraud, & Banding
+* **Dependensi:** `FE-12`
+* **Target File:** `apps/admin_web/src/features/merchants/*`, `customers/*`, `moderation/*`
+* **Referensi Aturan:** [docs/5.Aturan Frontend.md](./docs/5.Aturan%20Frontend.md) (§1–§5), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-A-03`–`06`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-02.7`, `BR-05.8`–`12`, `BR-10.2`)
+* **Tujuan:** Memberikan tim Admin panel kerja cepat untuk menyaring toko palsu, mengelola akun pelanggan, memvalidasi laporan iseng, dan memproses banding.
 * **Task Checklist:**
-  - [ ] Pasang `authenticate` dan `authorizeRoles('ADMIN', 'SUPER_ADMIN')` di seluruh router `/api/v1/admin/*`.
-  - [ ] `GET /api/v1/admin/dashboard`: statistik agregasi SQL (`toko_aktif`, `toko_menunggu_verifikasi`, `pelanggan_terverifikasi`, `pesanan_hari_ini/minggu/bulan`, `persentase_selesai`, serta counter antrean: `fraud_menunggu`, `banding_menunggu`, `keluhan_baru`, `refund_terlambat_24h`).
-  - [ ] **Manajemen Toko (`FR-A-03`):**
-    - `GET /api/v1/admin/merchants` (paginasi, filter `status_toko`, `qris_mode`, `search`, sertakan hitungan `fraud_reports` yang ditolak admin untuk deteksi `BR-05.12`: toko dengan >= 3 laporan ditolak!).
-    - `GET /api/v1/admin/merchants/:id` (detail toko, jadwal, ongkir, status QRIS + URL akses file QRIS privat).
-    - `PATCH /api/v1/admin/merchants/:id/status`: ubah `status_toko` (`AKTIF` | `DITOLAK` | `DITANGGUHKAN`, alasan wajib jika tolak/tangguhkan), atau ubah `qris_mode` (`DINAMIS_KONVERSI` | `STATIS_MANUAL`). Wajib lewat transaksi + `audit_logs` + kirim notif FCM ke toko (`BR-11`).
-  - [ ] **Manajemen Pelanggan (`FR-A-04`):**
-    - `GET /api/v1/admin/customers` (paginasi, cari nama/email/no_wa, filter `status_akun`).
-    - `PATCH /api/v1/admin/customers/:id/status`: suspend/unblock manual + revoke refresh tokens jika suspend + `audit_logs`.
-  - [ ] **Moderasi Fraud & Banding (`FR-A-05`, `FR-A-06`):**
-    - `GET /api/v1/admin/fraud-reports` (paginasi, filter `status_validasi`).
-    - `PATCH /api/v1/admin/fraud-reports/:id`: putuskan `VALID` / `DITOLAK` via `validateFraudReportTransaction` (otomatis memicu blacklist jika >= 3 valid dari >= 2 toko + notif peringatan ke-1/ke-2/blacklist ke pelanggan per `BR-05.10` & `BR-11`).
-    - `GET /api/v1/admin/appeals` & `PATCH /api/v1/admin/appeals/:id`: putuskan `DITERIMA` / `DITOLAK` via `decideAppealTransaction` + notif hasil banding ke pelanggan.
-  - [ ] **Keluhan, Refund Tertunda, & Monitoring Order (`FR-A-07`, `FR-A-08`):**
-    - `GET /api/v1/admin/refunds`: antrean pesanan `MENUNGGU_REFUND` lewat 24 jam (`refundDeadlineAt <= UTC_NOW`) & yang `refundDisputedAt != null`.
-    - `GET /api/v1/admin/complaints` & `PATCH /api/v1/admin/complaints/:id` (`BARU` -> `DIPROSES` -> `SELESAI`, `catatan_admin`) + `audit_logs`.
-    - `GET /api/v1/admin/orders` & `GET /api/v1/admin/orders/:id`: read-only monitoring + cari berdasarkan `faktur_code`.
-  - [ ] **Pengaturan Sistem & Audit Logs (`FR-A-09`, `FR-A-10`, `BR-10.1`):**
-    - `GET /api/v1/admin/settings` (`ADMIN`, `SUPER_ADMIN`).
-    - `PATCH /api/v1/admin/settings` (**khusus `authorizeRoles('SUPER_ADMIN')`**!): ubah nilai parameter `system_settings` dengan validasi tipe (`INTEGER`/`BOOLEAN`/`STRING`) + tulis `audit_logs`.
-    - `GET /api/v1/admin/audit-logs`: daftar log admin berpaginasi (filter `admin_id`, `target_tipe`, rentang tanggal).
+  - [ ] **Halaman Manajemen Toko (`MerchantsPage` + custom hook `useMerchants`):**
+    - Filter status (`MENUNGGU_VERIFIKASI`, `AKTIF`, `DITOLAK`, `DITANGGUHKAN`) + debounced search (`350ms`) + paginasi `<DataTable>`.
+    - Tampilkan indikator peringatan bila sebuah toko memiliki >= 3 laporan fraud yang ditolak Admin (`BR-05.12`) agar mudah ditinjau/ditangguhkan!
+    - Modal/Halaman Detail Toko (`lazy`-loaded route): tampilkan alamat, titik koordinat/link peta, status OTP WA, gambar QRIS statis (ambil via `apiClient.get(..., { responseType: 'blob' })` + `URL.createObjectURL` lalu `revokeObjectURL` saat unmount!), dropdown ubah `qris_mode` (`DINAMIS_KONVERSI` / `STATIS_MANUAL`), serta tombol **Setujui (`AKTIF`)**, **Tolak**, atau **Tangguhkan** (wajib isi alasan + `<ConfirmModal>`).
+  - [ ] **Halaman Daftar Pelanggan (`CustomersPage` + `useCustomers`):**
+    - Search debounced nama/email/no_wa, filter `status_akun` (`AKTIF`, `COOLDOWN`, `DIBLOKIR`, `DITANGGUHKAN`), tampilkan `jumlah_order_selesai` & `jumlah_laporan_valid`, tombol aksi **Tangguhkan** / **Buka Blokir** (`<ConfirmModal>`).
+  - [ ] **Halaman Moderasi Fraud & Banding (`FraudReportsPage`, `AppealsPage`):**
+    - Tab/Filter status `MENUNGGU`, `VALID`, `DITOLAK`; tampilkan detail faktur, alasan toko, catatan; tombol putuskan **Valid** / **Tolak** (catatan optional/wajib + `<ConfirmModal>`).
+    - Halaman Banding (`AppealsPage`): tampilkan sisa batas SLA 3 hari kerja (`due_at`), pesan banding pelanggan, tombol **Terima Banding (Buka Blokir)** atau **Tolak Banding** (`<ConfirmModal>`).
 * **Guardrails:**
-  - Setiap aksi mutasi Admin (`PATCH`/`POST`/`DELETE`) **wajib** menuliskan 1 baris di `audit_logs` dalam transaksi yang sama (`BR-10.3`).
-  - Admin **tidak boleh** mengubah isi item/harga pesanan maupun melihat `passwordHash` (`BR-10.4`).
+  - Semua gambar QRIS & bukti bayar yang dimuat via `Blob URL` wajib dibersihkan dengan `URL.revokeObjectURL` saat modal ditutup agar tidak bocor memori.
 * **Acceptance Criteria:**
-  - `ADMIN` biasa ditolak `403` saat mengakses `PATCH /api/v1/admin/settings`; `SUPER_ADMIN` berhasil dan tercatat di `audit_logs`.
-  - Memvalidasi 3 laporan valid dari 2 toko berbeda otomatis memblokir pelanggan, mengisi `blacklist_numbers`, dan menulis `audit_logs`.
+  - Setiap tabel punya 4 UI states, pencarian ter-debounce >= 300ms, dan semua aksi ubah status dilindungi `<ConfirmModal>` + feedback `<Toast>`.
 
 ---
 
-#### BE-14: Background Cron Jobs (`node-cron`) & Graceful Shutdown di `server.ts`
-* **Dependensi:** `BE-05`, `BE-06`, `BE-08`, `BE-12`
-* **Target File:** `backend/src/jobs/orderTimers.job.ts`, `backend/src/jobs/dailyMaintenance.job.ts`, `backend/src/jobs/index.ts`, `backend/src/server.ts`
-* **Referensi Aturan:** [docs/4.Aturan Backend.md](./docs/4.Aturan%20Backend.md) (§4, §5), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-S-04`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-03`, `BR-04.5`, `BR-08.A`, `BR-08.F`)
-* **Tujuan:** Menjalankan seluruh timer pesanan dan reset stok di sisi server secara berkala, aman dari tumpang tindih eksekusi, dan berhenti bersih saat server dimatikan.
+#### FE-14: Admin Web — Keluhan & Refund Tertunda, Monitoring Order, `system_settings`, & Audit Log
+* **Dependensi:** `FE-12`
+* **Target File:** `apps/admin_web/src/features/complaints_refunds/*`, `orders/*`, `settings/*`, `audit_logs/*`
+* **Referensi Aturan:** [docs/5.Aturan Frontend.md](./docs/5.Aturan%20Frontend.md) (§1–§5), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) (`FR-A-07`–`10`), [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md) (`BR-08.D.7`, `BR-08.E`, `BR-10.1`, `BR-10.3`–`4`)
+* **Tujuan:** Melengkapi panel pengawasan operasional, penyelesaian keluhan/refund tertunda, pengaturan parameter aturan dinamis, dan pelacakan audit log.
 * **Task Checklist:**
-  - [ ] Buat `orderTimers.job.ts` memakai `schedulerQuery.repository.ts`:
-    - **Job Cepat (setiap `5 detik` / `10 detik`):** panggil `processCodTimers` untuk mempromosikan `DRAFT_TIMER_30S` -> `MENUNGGU_KONFIRMASI`. Kembalikan daftar pesanan yang baru dipromosikan agar job memicu `notificationService.notifyMerchantNewOrder` + `realtimeService.emitToMerchant`!
-    - **Job Menitan (setiap `1 menit`):** jalankan berurutan:
-      1. `expireQrisTimers` (15 menit habis -> `DIBATALKAN` + notif pelanggan).
-      2. `sendMerchantReminders` (menit ke-5 belum direspons -> notif pengingat toko).
-      3. `expireMerchantResponses` (menit ke-10 lewat -> `DIBATALKAN`, set `MENUNGGU_REFUND` jika QRIS sudah klaim bayar, + notif toko & pelanggan).
-      4. `autoCompleteOrders` (3 jam setelah `DIANTAR`/`SIAP_DIAMBIL` -> `SELESAI` + notif).
-      5. `cleanupCooldowns` (pulihkan user `COOLDOWN` yang `cooldownUntil <= NOW()`).
-  - [ ] Buat `dailyMaintenance.job.ts` (`00:00 WIB` = `0 17 * * *` dengan `timezone: "UTC"` atau `0 0 * * *` dengan `timezone: "Asia/Jakarta"`): jalankan `resetDailyStock()`.
-  - [ ] Pasang mutex flag `isRunning` di setiap cron job agar tidak terjadi eksekusi paralel menumpuk bila satu siklus lambat.
-  - [ ] Daftarkan `startBackgroundJobs()` di `backend/src/server.ts` (hanya jika `env.NODE_ENV !== 'test'`) dan panggil `stopBackgroundJobs()` di fungsi `shutdown(signal)` sebelum `prisma.$disconnect()`.
+  - [ ] **Halaman Keluhan & Refund Tertunda (`ComplaintsPage` & `RefundsQueuePage`):**
+    - Daftar keluhan (`BARU`, `DIPROSES`, `SELESAI`), form ubah status & `catatan_admin`, serta pratinjau bukti bayar/refund privat (Blob URL).
+    - Daftar antrean `MENUNGGU_REFUND` yang melewati batas **24 jam** (`refund_deadline_at`) atau disengketakan pelanggan (`refund_disputed_at`), lengkap dengan pintasan ke profil toko terkait agar Admin bisa menghubungi/menangguhkan toko (`BR-08.D.7`).
+  - [ ] **Halaman Monitoring Pesanan (`OrdersMonitorPage`):**
+    - Read-only murni (`BR-10.4`: **tanpa** tombol edit item/harga!), pencarian `faktur_code`, filter status, modal detail timeline `order_status_logs`.
+  - [ ] **Halaman Pengaturan Parameter (`SystemSettingsPage`) & Audit Log (`AuditLogsPage`):**
+    - Tampilkan seluruh 23 parameter `system_settings`. Tombol Edit hanya muncul/aktif untuk peran **`SUPER_ADMIN`** (`BR-10.1`), dilengkapi validasi tipe (integer >= 0 / boolean) dan `<ConfirmModal>`.
+    - Halaman `AuditLogsPage` (`lazy`-loaded): filter per admin / `target_tipe`, tampilkan perbandingan `data_sebelum` vs `data_sesudah` dengan rapi.
 * **Guardrails:**
-  - Pastikan notifikasi dikirim **hanya** untuk row yang benar-benar ter-update (`count === 1`) agar tidak pernah mengirim notifikasi ganda!
+  - Gunakan `React.lazy()` + `Suspense` untuk halaman yang jarang dibuka (`SystemSettingsPage`, `AuditLogsPage`) sesuai aturan optimasi performa render (`5.Aturan Frontend` §5).
 * **Acceptance Criteria:**
-  - Saat server menerima `SIGINT`/`SIGTERM`, seluruh `ScheduledTask` cron dihentikan terlebih dahulu sebelum HTTP server dan Prisma disconnect.
-  - Simulasi timer `30s` memindahkan order ke `MENUNGGU_KONFIRMASI` dan memicu event ke `NotificationService` + `RealtimeService`.
+  - Pengguna ber-role `ADMIN` biasa melihat `SystemSettingsPage` dalam mode *read-only*, sedangkan `SUPER_ADMIN` dapat menyimpan perubahan dengan `<ConfirmModal>`.
 
 ---
 
-#### BE-15: Automated Backend API Integration Tests (`Supertest` + `Vitest`) & Audit Produksi
-* **Dependensi:** `BE-01` s/d `BE-14`
-* **Target File:** `backend/src/modules/__tests__/api.e2e.test.ts` (serta unit test service per modul)
-* **Referensi Aturan:** [docs/4.Aturan Backend.md](./docs/4.Aturan%20Backend.md) (§1–§5), [docs/PRD JouFood.md](./docs/PRD%20JouFood.md) & [docs/Aturan Bisnis JouFood.md](./docs/Aturan%20Bisnis%20JouFood.md)
-* **Tujuan:** Memverifikasi seluruh alur API end-to-end dan memastikan tidak ada satu pun pelanggaran dari `4.Aturan Backend.md`.
+### TAHAP 4: Audit Kepatuhan Frontend, A11y, & Automated Testing
+
+#### FE-15: Audit Aturan Frontend, Uji Responsivitas/A11y, & Automated Test Suite
+* **Dependensi:** `FE-01` s/d `FE-14`
+* **Target File:** `packages/joufood_core/test/*`, `apps/customer_app/test/*`, `apps/merchant_app/test/*`, `apps/admin_web/src/**/*.test.tsx`
+* **Referensi Aturan:** [docs/5.Aturan Frontend.md](./docs/5.Aturan%20Frontend.md) (§1–§5)
+* **Tujuan:** Memastikan seluruh kode Frontend (2 aplikasi Flutter + 1 React Web) bersih dari pelanggaran aturan UI, aksesibel, dan teruji otomatis.
 * **Task Checklist:**
-  - [ ] Tulis automated E2E API test via `supertest(app)` terhadap MySQL test database:
-    1. **Boundary & Error Audit:** Unknown fields ditolak `422`, pagination `limit=200` dibatasi/ditolak, header `X-Request-Id` selalu ada, error `500` tidak membocorkan stack trace di `NODE_ENV=production`.
-    2. **Upload & Private File RBAC (`BR-12.5`):** Upload menu sukses + terkompresi; file teks palsu `.jpg` ditolak `422`; file bukti bayar/QRIS di `/api/v1/files/private/...` ditolak untuk publik (`401`) dan user lain (`403`).
-    3. **Alur E2E COD (< Rp100rb):** Katalog `GET /api/v1/menus` (tanpa toko `MENUNGGU_VERIFIKASI`) -> Preview -> `POST /api/v1/orders` dengan `Idempotency-Key` -> duplikat key tidak gandakan order -> timer `30s` -> toko accept -> dispatch -> customer complete -> laporan penjualan toko bertambah & `no_wa` pelanggan disamarkan di riwayat toko!
-    4. **Alur E2E QRIS & Refund:** Upload & validasi QRIS statis toko -> order >= Rp100rb memblokir COD & menghasilkan `qris_dynamic_string` + `kode_unik` -> klaim bayar -> toko reject/batal darurat -> `MENUNGGU_REFUND` -> toko konfirmasi refund -> terlihat di monitoring Admin.
-    5. **Alur E2E Moderasi Anti-Order Fiktif:** Toko lapor `fraud-reports` -> Admin validasi 3 laporan dari 2 toko -> user terblokir & masuk `blacklist_numbers` -> user ajukan `appeals` -> `SUPER_ADMIN` terima banding & update `system_settings` -> seluruh aksi tercatat di `audit_logs`.
-  - [ ] Jalankan audit kode statis: pastikan tidak ada query Prisma di dalam `*.controller.ts`, tidak ada `SELECT *`, dan `npm run build` + `npm test` lulus 100%.
+  - [ ] **Widget & Provider Tests (Flutter — `joufood_core`, `customer_app`, `merchant_app`):**
+    - Test `StateView` 4 UI states, `DioClient` 401 refresh queue, `CartProvider` aturan 1-toko + konfirmasi, `CheckoutProvider` kunci COD >= Rp100rb & luar radius, `QrisPaymentScreen` wajib bukti pada `STATIS_MANUAL`, `MerchantMenuProvider` rollback Optimistic UI, dan `MerchantOrderDetailScreen` tampilan peringatan merah QRIS + penyembunyian chat pasca final.
+    - Jalankan `flutter analyze` dan `flutter test` pada ketiga proyek Dart/Flutter hingga lulus 100%.
+  - [ ] **Component & Hook Tests (React.js — `apps/admin_web` dengan Vitest + React Testing Library):**
+    - Test `<StateBoundary>`, `apiClient` 401 refresh queue, validasi form login & prevensi double-submit, `<ConfirmModal>` `Esc` key handling, role guard `ADMIN` vs `SUPER_ADMIN` pada `SystemSettingsPage`.
+    - Jalankan `npx tsc --noEmit`, `npm run lint`, `npm test`, dan `npm run build` di `apps/admin_web`.
+  - [ ] **Checklist Audit Visual & A11y Manual:**
+    - Verifikasi seluruh file `.dart` di `apps/*/lib/` tidak mengandung `Color(0xFF` atau `dynamic`.
+    - Verifikasi seluruh tombol mobile `>= 44x44px`, seluruh form Flutter aman dari keyboard (`SafeArea` + scroll), dan `admin_web` bebas horizontal overflow di `375px`, `768px`, `1366px` dengan navigasi keyboard lancar.
 * **Guardrails:**
-  - **Dilarang** menonaktifkan auth, RBAC, atau boundary validation di test agar skenario lolos.
+  - **Dilarang** menonaktifkan lint rule (`// ignore: ...`, `@ts-ignore`, `eslint-disable`) untuk menyembunyikan pelanggaran type safety!
 * **Acceptance Criteria:**
-  - `npm run build` (`tsc`) lulus dengan 0 error.
-  - `npm test` di `backend/` lulus 100% seluruh suite (Auth, Database Repositories, QRIS Service, dan API E2E).
+  - `flutter analyze` & `flutter test` lulus 100% di `packages/joufood_core`, `apps/customer_app`, dan `apps/merchant_app`.
+  - `tsc --noEmit`, `npm test`, dan `npm run build` lulus 100% di `apps/admin_web`.
 
 ---
 
-## 3. Ringkasan Checklist Penyelesaian (Definition of Done Backend)
+## 3. Ringkasan Checklist Penyelesaian (Definition of Done Frontend)
 
-- [ ] Seluruh modul (`uploads`, `devices`, `realtime`, `public`, `customers`, `orders`, `merchant`, `menus`, `admin`, `jobs`) memisahkan `Routes/Controller -> Service -> Repository` memakai Dependency Injection.
-- [ ] Seluruh rute berada di `/api/v1/*` dengan plural nouns, HTTP method tepat, pagination (`limit <= 100`), validasi boundary Zod `.strict()`, dan amplop JSON seragam.
-- [ ] Tidak ada N+1 query, tidak ada `SELECT *`, operasi I/O/FCM bersifat async non-blocking, dan `POST /api/v1/orders` mendukung `Idempotency-Key`.
-- [ ] Upload file memvalidasi magic bytes asli, mengompresi foto <= ~300 KB, dan mengunci file QRIS/bukti bayar dari akses publik (`BR-12.5`).
-- [ ] Background cron jobs (`30s`, `15m`, `5m`, `10m`, `3h`, `00:00 WIB`) berjalan aman dan mendukung graceful shutdown di `server.ts`.
-- [ ] `npm run build` dan seluruh test suite backend lulus 100%.
+- [ ] `customer_app` & `merchant_app` memakai arsitektur modular (`Provider` + `Repository` + `Screen`), `SafeArea`, area sentuh `>= 44x44px`, serta `joufood_core` dengan `DioClient` `QueuedInterceptor` dan Design Tokens.
+- [ ] `admin_web` dibangun dengan **React.js + TypeScript + Tailwind CSS**, semantic HTML, navigasi keyboard, Axios `HttpOnly` cookie `in-memory` token, dan responsif di mobile/tablet/desktop.
+- [ ] Seluruh halaman pengambil data di ketiga aplikasi menangani **4 UI States wajib** (Loading skeleton, Empty + CTA, Error + *"Coba Lagi"*, Success).
+- [ ] Pencarian memakai debouncing `>= 300ms`; toggle ringan memakai Optimistic UI; form memiliki validasi real-time, anti double-submit, toast/snackbar, dan modal konfirmasi.
+- [ ] Alur kritis bisnis di UI terverifikasi: keranjang 1 toko, pin OpenStreetMap, batas COD < Rp100rb, QRIS `DINAMIS_KONVERSI`/`STATIS_MANUAL`, peringatan merah mutasi QRIS, badge reputasi anonim, serta moderasi & `audit_logs` Admin.
